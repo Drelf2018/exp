@@ -1,0 +1,357 @@
+# hook
+
+基于 logrus 的日志钩子集合。`New` 组装一个统一格式的 logger（logger 自身输出丢弃，全部靠钩子落地），包内提供控制台、按本地日期切分文件、钉钉机器人三个钩子，以及把日志事件渲染成钉钉 actionCard 的 `LoggerCard`。钉钉底层类型（`Bot`、`Msg`）来自 `github.com/Drelf2018/dingtalk`。
+
+## 安装
+
+```bash
+go get github.com/Drelf2018/exp/hook
+```
+
+独立 module（`github.com/Drelf2018/exp/hook`），`go.mod` 声明 `go 1.18`，依赖 `logrus`、`nested-logrus-formatter`、`dingtalk`、`go-strip-markdown`。
+
+## 快速开始
+
+```go
+package hook_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Drelf2018/exp/hook"
+	"github.com/sirupsen/logrus"
+)
+
+func TestReadmeQuickStart(t *testing.T) {
+	// 先切到临时目录，避免 t.TempDir() 路径里的数字被 time.Format 当成日期占位符
+	dir := t.TempDir()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chdir(old); err != nil {
+			t.Errorf("restore cwd: %v", err)
+		}
+	}()
+
+	daily := hook.NewDailyFileHook(filepath.Join("2006-01-02", "app.log"))
+	defer daily.Close()
+	logger := hook.New(logrus.InfoLevel, daily)
+
+	logger.Info("服务启动")
+	logger.WithField("port", 8080).Warn("端口被占用")
+
+	b, err := os.ReadFile(filepath.Join(dir, time.Now().Format("2006-01-02"), "app.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "服务启动") {
+		t.Fatalf("unexpected log file:\n%s", b)
+	}
+}
+```
+
+完整测试见 [hook/hook_test.go](hook/hook_test.go)。测试里先切到 `t.TempDir()`，实际项目把 layout 换成 `logs/2006-01-02/app.log` 即可。
+
+两条日志都会追加写入 `logs/<日期>/app.log`，但只有 Info 及以上打印到 stderr。控制台每行形如 `时间 [LEVEL] [字段...] 消息`，例如（时间为运行时刻）：
+
+```text
+2026-11-08 00:15:03 [INFO] 服务启动
+2026-11-08 00:15:03 [WARNING] [port:8080] 端口被占用
+```
+
+## New：组装 logger
+
+```go
+func New(level logrus.Level, hooks ...logrus.Hook) *logrus.Logger
+```
+
+返回普通的 `*logrus.Logger`，固定配置：
+
+- `Out: io.Discard`：logrus 自身不输出字节，能看到的内容全部来自钩子；`Hooks` 已初始化，可以继续 `AddHook`。
+- Formatter 为 nested-logrus-formatter：时间格式 `2006-01-02 15:04:05`、`NoColors: true`、`ShowFullLevel: true`（打印 `[WARNING]` 而非 `[WRN]`）、`CustomCallerFormatter` 返回空串。
+- `ReportCaller: true`：每条 entry 带 `Caller`（卡片会用到 `Caller.File`），但行内不打印调用位置。
+- `Level: logrus.TraceLevel`：所有等级都会进入钩子。
+
+`level` 只约束控制台：内部先 `AddHook(ConsoleHook(logrus.AllLevels[:level+1]))`，再按参数顺序添加 `hooks`。所以 Debug、Trace 不打印到控制台，但其它钩子仍会收到。`level` 必须在 `PanicLevel`(0) 到 `TraceLevel`(6) 之间，传 7 会在 `AllLevels[:8]` 处切片越界 panic。
+
+## ConsoleHook：写 stderr
+
+```go
+type ConsoleHook []logrus.Level
+```
+
+`Levels()` 直接返回自身；`Fire` 用 `entry.Bytes()` 格式化 entry 后写入 `os.Stderr`。它绕过 `logger.Out`：`SetOutput` 改变不了控制台去向，而把 `Out` 换成非 Discard 目标会让同一条日志输出两遍。`New` 已按 `level` 挂好一个，想让更低的等级也打印就再加一个，例如同时补上 Debug 与 Trace：`logger.AddHook(hook.ConsoleHook{logrus.DebugLevel, logrus.TraceLevel})`。
+
+## DailyFileHook：按本地日期切文件
+
+```go
+type DailyFileHook struct {
+	Layout string // 路径模板，例如 "logs/2006-01-02.log"
+	// 其余字段未导出：互斥锁、文件句柄、文件日期、等级列表
+}
+
+func NewDailyFileHook(layout string, levels ...logrus.Level) *DailyFileHook
+```
+
+- 是否换文件只看 `IsSameDay(entry.Time, 当前文件日期)`，两边先换算到 `time.Local` 再比年月日；依据是日志事件时间，不是 `time.Now()`。
+- 换文件时 `filePath := entry.Time.Format(d.Layout)`，所以 `Layout` 是完整路径模板而非文件名；随后 `os.MkdirAll(filepath.Dir(filePath), os.ModePerm)` 自动建目录，再以 `os.O_CREATE|os.O_WRONLY|os.O_APPEND`、权限 `os.ModePerm` 打开。
+- 首次 `Fire` 时内部日期是零值，必然不同天，文件在第一条日志时创建；文件在切换日期或调用 `Close()` 时关闭。
+- `levels` 为空表示全部等级；`Levels()` 直接返回传入切片；`Fire` 全程持锁，可被多个 logger 共享。
+- `Close()` 关闭当前文件并把内部日期重置为零值；关闭后再次写入会重新打开。日志器本身不会自动关闭钩子，程序退出前应显式调用。`Layout` 始终是模板，不会被改写成实际路径。
+
+```go
+func TestReadmeDailyLevels(t *testing.T) {
+	daily := hook.NewDailyFileHook("logs/2006-01-02/app.log", logrus.InfoLevel, logrus.ErrorLevel)
+	defer daily.Close()
+	logger := hook.New(logrus.InfoLevel, daily)
+
+	logger.Info("info")
+	logger.Error("error")
+}
+```
+
+`Layout` 整体按时间布局解释，路径里的普通数字也可能命中记号（目录名里的 `15` 会变成小时、`04` 会变成月份），目录名尽量避开纯数字。
+
+## DingTalkHook：转发到钉钉群机器人
+
+```go
+type DingTalkHook struct {
+	*dingtalk.Bot                                 // 嵌入机器人，Name/Token/Secret/Keywords 直接可用
+	New func(*logrus.Entry) (dingtalk.Msg, error) // 自定义消息生成，为空时用 NewLoggerCard
+}
+
+func NewDingTalkHook(bot *dingtalk.Bot, levels ...logrus.Level) *DingTalkHook
+```
+
+`levels` 为空表示全部等级。`Fire` 只做两件事：判断这条日志要不要发，把消息交给 `Bot.Send`。
+
+### 只有 dingtalk 字段等于 Bot.Name 才转发
+
+`Fire` 的第一道判断是 `entry.Data[hook.DingTalkKey] == d.Bot.Name`。字段不存在、或是别的机器人名，这条日志就与钩子无关；于是一个 logger 可以挂多个 `DingTalkHook`（不同群），日志只进入名称匹配的那个。`Bind(logger)` 返回补好该字段的 entry：
+
+```go
+func TestReadmeDingTalkBind(t *testing.T) {
+	bot := &dingtalk.Bot{Name: "deploy", Keywords: []string{"部署"}}
+	ding := hook.NewDingTalkHook(bot)
+	logger := hook.New(logrus.InfoLevel, ding)
+	entry := ding.Bind(logger)
+	if entry.Data[hook.DingTalkKey] != "deploy" {
+		t.Fatalf("dingtalk field = %v", entry.Data[hook.DingTalkKey])
+	}
+}
+```
+
+`Bind` 只加字段、不加钩子，钩子必须事先在同一 logger 上。字段值按 `interface{}` 与字符串直接比较，写成数字之类不会匹配。
+
+### 同步发送：Sync 与 SyncKey
+
+默认 `Fire` 起 goroutine 发送（`go d.Send(entry.Logger, msg)`），不阻塞日志；异步失败用 `logger.Error(err)` 记一条。entry 的 `sync` 字段为布尔 `true` 时改为 `return d.Bot.Send(msg)`，失败会由 logrus 报告到 stderr（`Failed to fire hook: ...`），并中止该等级后续钩子。`hook.Sync` 就是现成的 `logrus.Fields{"sync": true}`：
+
+```go
+func TestReadmeSync(t *testing.T) {
+	if hook.Sync[hook.SyncKey] != true {
+		t.Fatalf("Sync = %v", hook.Sync)
+	}
+}
+```
+
+判断写的是 `entry.Data[hook.SyncKey] == true`，只有布尔 `true` 生效，字符串 `"true"` 不会同步。
+
+### 默认消息与关键词
+
+`New` 为空时用 `NewLoggerCard(entry)` 生成 actionCard，再处理关键词：卡片标题和正文都不含 `Keywords` 中任一关键词时，把 `Keywords[0]` 追加到 `Title` 的 `Footer`。追加落在 `CardLayout.Footer` 上，所以它出现在 JSON `title` 字符串末尾（紧接时间之后）；`Text.Footer` 在构造卡片时已复制，不受影响。
+
+`Bot.ContainsAnyKeyword` 在 `Keywords` 为空时恒返回 true，此时什么都不会追加，也不会 panic。如果机器人在钉钉后台启用了“自定义关键词”安全设置，服务端会拒收这种不含关键词的消息，因此 `Keywords` 应与后台配置保持一致且非空。
+
+### 自定义消息
+
+```go
+func TestReadmeCustomCard(t *testing.T) {
+	ding := hook.NewDingTalkHook(&dingtalk.Bot{Name: "deploy"})
+	ding.New = func(entry *logrus.Entry) (dingtalk.Msg, error) {
+		card := hook.NewLoggerCard(entry)
+		card.Text.Banner = "![](https://example.com/banner.png)\n"
+		return card, nil
+	}
+
+	entry := logrus.NewEntry(logrus.New())
+	entry.Level = logrus.InfoLevel
+	msg, err := ding.New(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, ok := msg.(*hook.LoggerCard)
+	if !ok || card.Text.Banner == "" {
+		t.Fatalf("unexpected card: %#v", msg)
+	}
+}
+```
+
+`New` 返回 error 时 `Fire` 直接返回该 error（同步、异步都一样）；也可以返回别的 `dingtalk.Msg` 实现，例如 `dingtalk.Markdown{...}`。
+
+### 发送与错误处理
+
+`Send(logger, msg)` 发送消息，失败时写 `logger.Error`。`WithError(logger, fs...)` 返回一个“打错误日志”的函数：内部先放入 `dingtalk` 与 `logrus.ErrorKey`，再依次合并绑定的 `fs` 和调用时的 `fields`（后者覆盖同名键），最后 `entry.Error(title)`——`title` 成为卡片首行，`err` 的内容成为正文。
+
+`Error(out, fields...)` 先造一个只写 `out`、不挂 ConsoleHook 的新 logger，把钩子 `d` 挂上去，再返回 `WithError` 的结果，适合命令行工具：
+
+```go
+func TestReadmeErrorWriter(t *testing.T) {
+	ding := hook.NewDingTalkHook(&dingtalk.Bot{Name: "deploy"})
+	report := ding.Error(io.Discard)
+	if report == nil {
+		t.Fatal("Error returned nil")
+	}
+}
+```
+
+`Banner(url)`、`Button(text, url)` 分别返回设置头图、跳转按钮的 `logrus.Fields`，直接 `WithFields` 即可。
+
+## CardLayout 与 LoggerCard
+
+```go
+type CardLayout struct {
+	Banner  string // 头图
+	Header  string // 首行
+	Content string // 内容
+	Footer  string // 页脚
+}
+
+type LoggerCard struct {
+	Title       CardLayout `json:"title"`
+	Text        CardLayout `json:"text"`
+	SingleTitle string     `json:"singleTitle,omitempty"`
+	SingleURL   string     `json:"singleURL,omitempty"`
+}
+```
+
+`CardLayout.String()` 按 Banner、Header、Content、Footer 顺序拼接；`CardLayout` 实现了 `json.Marshaler`，`MarshalJSON` 返回 `String()` 的 JSON 字符串，所以 `LoggerCard` 序列化后 `title`/`text` 都是字符串，对应钉钉 actionCard 的字段。`LoggerCard.Type()` 返回 `dingtalk.MsgActionCard`。
+
+`NewLoggerCard(entry *logrus.Entry) *LoggerCard` 的生成规则：
+
+1. 首行 header：entry 有 `header` 字段时直接用（按 `%s` 格式化，值应为 string）；否则先取 `"[" + strings.ToUpper(entry.Level.String()) + "]"`，再按序补：有 `error` 时补 `entry.Message` 并把正文换成错误内容；有 `title` 时补 `title`；有 `Caller` 时补 `filepath.Base(Caller.File)`；都没有就只留 `[LEVEL]`。
+2. `Title.Header = " " + header + "\n"`；`Title.Content` 是去掉 markdown 的正文（`stripmd.Strip`，结果非空时加换行）；`Title.Footer` 是 `2006-01-02 15:04:05` 格式的时间。
+3. `Text.Header = "### " + header + "\n\n"`；`Text.Content` 是正文经 `Prefix(message, "#### ")` 逐行加前缀；`Text.Footer = "###### " + 时间`。
+4. `banner` 变成 `![](url)` 放进 `Text.Banner`；`button`/`url` 分别填 `SingleTitle`/`SingleURL`。
+
+一条带 `header`、`banner`、`button`、`url` 的 Info 日志，实际序列化结果（时间取自运行时）：
+
+```json
+{
+  "title": " 构建成功\nv1.2.3 已发布\n2026-11-08 00:16:17",
+  "text": "![](https://example.com/b.png)\n### 构建成功\n\n#### v1.2.3 已发布\n\n###### 2026-11-08 00:16:17",
+  "singleTitle": "查看构建",
+  "singleURL": "https://example.com/ci/42"
+}
+```
+
+带 `error` 字段时首行变成 `[ERROR] 消息`，正文换成错误内容，例如 `" [ERROR] 部署失败\nexit status 1\n2026-11-08 00:16:18"`。
+
+## 完整示例
+
+```go
+package hook_test
+
+import (
+	"errors"
+	"os"
+	"testing"
+
+	"github.com/Drelf2018/dingtalk"
+	"github.com/Drelf2018/exp/hook"
+	"github.com/sirupsen/logrus"
+)
+
+func TestReadmeDingTalk(t *testing.T) {
+	token := os.Getenv("DINGTALK_TOKEN")
+	if token == "" {
+		t.Skip("set DINGTALK_TOKEN to run the DingTalk example")
+	}
+	bot := &dingtalk.Bot{
+		Name:     "deploy",
+		Token:    token,
+		Secret:   os.Getenv("DINGTALK_SECRET"),
+		Keywords: []string{"部署"},
+	}
+	ding := hook.NewDingTalkHook(bot)
+	logger := hook.New(logrus.InfoLevel, ding)
+
+	entry := ding.Bind(logger)
+	entry.Info("开始部署 v1.2.3")
+
+	entry = entry.WithFields(hook.Banner("https://example.com/b.png")).
+		WithFields(hook.Button("查看流水线", "https://example.com/ci/42")).
+		WithFields(logrus.Fields{hook.HeaderKey: "构建成功"})
+	entry.Info("v1.2.3 已发布")
+
+	entry.WithFields(hook.Sync).Warn("请留意灰度比例")
+
+	ding.WithError(logger)("部署失败", errors.New("exit status 1"))
+}
+```
+
+完整测试见 [hook/hook_test.go](hook/hook_test.go) 的 `TestReadmeDingTalk`。
+
+## API
+
+### 常量与变量
+
+| 符号 | 值 | 说明 |
+| --- | --- | --- |
+| `DingTalkKey` | `"dingtalk"` | 指定目标机器人名称的字段键 |
+| `SyncKey` | `"sync"` | 值为布尔真时同步发送 |
+| `BannerKey` | `"banner"` | 卡片头图链接的字段键 |
+| `HeaderKey` | `"header"` | 卡片首行文本的字段键 |
+| `TitleKey` | `"title"` | 无 header 时用于拼首行的标题字段键 |
+| `ButtonKey` | `"button"` | 跳转按钮文本的字段键 |
+| `URLKey` | `"url"` | 跳转按钮链接的字段键 |
+| `Sync` | `logrus.Fields{"sync": true}` | 现成的同步发送字段集合 |
+
+### 函数
+
+| 函数 | 说明 |
+| --- | --- |
+| `New(level logrus.Level, hooks ...logrus.Hook) *logrus.Logger` | 组装 logger：Out 丢弃、nested 格式、ReportCaller、Trace 级别，先挂 ConsoleHook 到 `level` |
+| `NewDailyFileHook(layout string, levels ...logrus.Level) *DailyFileHook` | 创建按本地日期切文件的钩子，levels 为空视为全部等级 |
+| `NewDingTalkHook(bot *dingtalk.Bot, levels ...logrus.Level) *DingTalkHook` | 创建钉钉钩子，levels 为空视为全部等级 |
+| `NewLoggerCard(entry *logrus.Entry) *LoggerCard` | 按日志事件生成钉钉 actionCard |
+| `Banner(url string) logrus.Fields` | 设置头图的字段集合 |
+| `Button(text, url string) logrus.Fields` | 设置跳转按钮的字段集合 |
+| `Prefix(s, prefix string) string` | 给 `s` 的每一行加前缀 |
+| `IsSameDay(t1, t2 time.Time) bool` | 判断两个时间在本地时区是否同一天 |
+
+### 类型与方法
+
+| 符号 | 说明 |
+| --- | --- |
+| `ConsoleHook []logrus.Level` | 控制台钩子，`Fire` 把 `entry.Bytes()` 写到 `os.Stderr` |
+| `DailyFileHook` | 按日切文件的钩子，导出字段只有 `Layout`；`Fire` 在日期变化时重开文件 |
+| `(*DailyFileHook) Close() error` | 关闭当前日志文件并重置内部日期；之后写入会重新打开 |
+| `DingTalkHook` | 钉钉钩子，嵌入 `*dingtalk.Bot`，导出字段 `New func(*logrus.Entry) (dingtalk.Msg, error)` |
+| `(*DingTalkHook) Bind(logger *logrus.Logger) *logrus.Entry` | 返回带 `dingtalk=Bot.Name` 字段的 entry |
+| `(*DingTalkHook) Send(logger *logrus.Logger, msg dingtalk.Msg)` | 发送消息，失败时写 `logger.Error` |
+| `(*DingTalkHook) WithError(logger, fs ...logrus.Fields) func(title string, err error, fields ...logrus.Fields)` | 返回打印错误日志的函数 |
+| `(*DingTalkHook) Error(out io.Writer, fields ...logrus.Fields) func(title string, err error, fields ...logrus.Fields)` | 用只写 `out` 的临时 logger 打印错误 |
+| `CardLayout` | 卡片布局，字段 `Banner`/`Header`/`Content`/`Footer`；`String()` 顺序拼接，`MarshalJSON` 输出拼接后的 JSON 字符串 |
+| `LoggerCard` | actionCard 消息，`Title`/`Text` 为 `CardLayout`，另有 `SingleTitle`/`SingleURL`；`Type()` 返回 `dingtalk.MsgActionCard` |
+
+## 注意事项
+
+- `TestDingTalk` 默认 `t.Skip`；它原本是每秒打印一次的无限循环，并且需要真实 `Token`/`Secret`，只在手动设置环境变量时运行。
+- `New` 的 `level` 超出 0..6 会 panic（`AllLevels` 越界）。
+- ConsoleHook 固定写 `os.Stderr`，与 `logger.Out` 无关；改了 `Out` 会让日志出现两份。
+- 钉钉开启了关键词校验时 `Bot.Keywords` 必须非空，否则卡片不会追加关键词，消息被服务端拒收。
+- 每转发一条日志就发一次 HTTP 请求，量大时留意 `Bot.Limit`（每分钟限流）和 `Bot.Timeout`，或只用 `levels` 转发高等级日志。
+- 一个钩子的 `Fire` 返回错误会中止该等级后续钩子（logrus 的 `LevelHooks.Fire` 遇到错误即返回），错误打印在 stderr。
+- `NewLoggerCard` 依赖 entry 的 `Time`、`Level`、`Caller`；`logger.WithFields(...)` 得到的 entry 还没写入过，直接传进去会拿到零值时间（`0001-01-01 00:00:00`）和 `[PANIC]` 首行。它主要给 `Fire` 里的 entry 用。
+- `Prefix` 对空串仍返回前缀本身，所以空消息的卡片正文会多出一行空的 `#### `。
+- 按日文件名由 `entry.Time.Format(Layout)` 直接得到，不会先转本地时区；logrus 写入的 `entry.Time` 本来就是本地时间，通常无差异。

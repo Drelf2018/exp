@@ -69,6 +69,19 @@ func (d *DailyFileHook) Fire(entry *logrus.Entry) error {
 
 var _ logrus.Hook = (*DailyFileHook)(nil)
 
+// Close 关闭当前日志文件；关闭后再次写入会重新打开
+func (d *DailyFileHook) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.file == nil {
+		return nil
+	}
+	err := d.file.Close()
+	d.file = nil
+	d.date = time.Time{}
+	return err
+}
+
 // NewDailyFileHook 创建写入文件钩子，日志等级为空时视为全部等级
 func NewDailyFileHook(layout string, levels ...logrus.Level) *DailyFileHook {
 	return &DailyFileHook{Layout: layout, levels: levels}

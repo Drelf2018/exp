@@ -9,11 +9,7 @@
 *.dylib
 
 # Test binary, built with `go test -c`
-tests
 *.test
-*_test.go
-*.db
-*.csv
 
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
@@ -25,24 +21,22 @@ tests
 go.work
 go.work.sum
 
-# env file
+# Runtime output
+.tmp/
+*.db
+*.csv
+
+# Env file
 .env
+*.cookie
+
+# Config file
 *.ini
 *.json
 *.yml
 *.yaml
 *.toml
 
-# cookie
-*.cookie
-
-# run
+# Script
 *.bat
 *.ps1
-
-# weibo
-blogs
-logs
-
-# drink
-qrcode.jpg
