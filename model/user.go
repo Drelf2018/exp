@@ -6,6 +6,46 @@ import (
 	"gorm.io/gorm"
 )
 
+// Role 用户权限
+type Role uint64
+
+const (
+	Invalid Role = iota // 无效
+	Normal              // 普通
+	Trusted             // 信任
+	Admin               // 管理员
+	Owner               // 所有者
+)
+
+// IsAdmin 判断是否有管理权
+func (r Role) IsAdmin() bool {
+	return r == Owner || r == Admin
+}
+
+// IsOwner 判断是否为所有者
+func (r Role) IsOwner() bool {
+	return r == Owner
+}
+
+// Extra 扩展字段
+type Extra map[string]any
+
+// User 用户模型
+//
+//	Uploader   *User     `json:"uploader"`                                                             // 上传者
+//	UploaderID string    `json:"-" gorm:"index:idx_match"`                                             // 上传者标识符
+type User struct {
+	UID      string    `json:"uid" gorm:"primaryKey"`         // 用户标识符
+	Name     string    `json:"name"`                          // 用户名
+	Role     Role      `json:"role"`                          // 权限
+	Title    string    `json:"title"`                         // 头衔
+	Password string    `json:"-"`                             // 密码
+	Created  time.Time `json:"created" gorm:"autoCreateTime"` // 建号时间
+	Issued   time.Time `json:"-"`                             // 签发时间
+	Unban    time.Time `json:"unban"`                         // 解封时间
+	Extra    Extra     `json:"-" gorm:"serializer:json"`      // 扩展字段
+}
+
 // 博文筛选条件，用来描述一类博文，例如：
 //
 // filter1 表示所有平台为 "weibo"、类型为 "comment" 的博文

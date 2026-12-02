@@ -8,14 +8,13 @@ import (
 	"net/url"
 	"reflect"
 
-	"github.com/Drelf2018/req"
 	"gorm.io/gorm/schema"
 )
 
 // Serializer 在数据库读写时用来序列化和反序列化
 type Serializer[T any, V driver.Value] struct {
-	Scanner func(V) T
-	Valuer  func(T) V
+	Scanner func(V) (T, error)
+	Valuer  func(T) (V, error)
 }
 
 // Scan implements serializer interface
@@ -24,7 +23,11 @@ func (s Serializer[T, V]) Scan(ctx context.Context, field *schema.Field, dst ref
 		return nil
 	}
 	if v, ok := dbValue.(V); ok {
-		return field.Set(ctx, dst, s.Scanner(v))
+		i, err := s.Scanner(v)
+		if err != nil {
+			return err
+		}
+		return field.Set(ctx, dst, i)
 	}
 	return fmt.Errorf("model: invalid value type: %T", dbValue)
 }
@@ -35,19 +38,27 @@ func (s Serializer[T, V]) Value(ctx context.Context, field *schema.Field, dst re
 		return nil, nil
 	}
 	if t, ok := fieldValue.(T); ok {
-		return s.Valuer(t), nil
+		return s.Valuer(t)
 	}
 	return nil, fmt.Errorf("model: invalid field type: %T", fieldValue)
 }
 
+func wrap[T any, V driver.Value](fn func(T) V) func(T) (V, error) {
+	return func(t T) (V, error) { return fn(t), nil }
+}
+
 // ErrorSerializer 用来序列化和反序列化错误接口
+//
+//	schema.RegisterSerializer("error", model.ErrorSerializer)
 var ErrorSerializer schema.SerializerInterface = Serializer[error, string]{
-	Scanner: errors.New,
-	Valuer:  error.Error,
+	Scanner: wrap(errors.New),
+	Valuer:  wrap(error.Error),
 }
 
 // URLSerializer 用来序列化和反序列化 *url.URL
+//
+//	schema.RegisterSerializer("url", model.URLSerializer)
 var URLSerializer schema.SerializerInterface = Serializer[*url.URL, string]{
-	Scanner: req.MustParseURL,
-	Valuer:  (*url.URL).String,
+	Scanner: url.Parse,
+	Valuer:  wrap((*url.URL).String),
 }
