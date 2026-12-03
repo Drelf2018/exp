@@ -1,6 +1,6 @@
 # model
 
-基于 GORM 的一组数据模型与 SQLite 建库入口：`Database.Open` 负责打开数据库并自动迁移，`User` / `Post` / `Blog` / `Task` 描述用户、单条博文、博文（含回复与评论）与抓取任务，`CookieJar` 把 `http.CookieJar` 持久化，另外提供通用的 `Serializer` 与 URL / error 序列化器。
+基于 GORM 的一组数据模型：`User` / `Post` / `Blog` / `Task` 描述用户、单条博文、博文（含回复与评论）与抓取任务，另外提供通用的 `Serializer` 与 URL / error 序列化器。
 
 ## 安装
 
@@ -20,12 +20,17 @@ import (
 	"testing"
 
 	"github.com/Drelf2018/exp/model"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestReadmeQuickStart(t *testing.T) {
-	// 打开（不存在则创建）SQLite 文件，并迁移传入的模型
-	db, err := model.Database(filepath.Join(t.TempDir(), "data.db")).Open(&model.User{}, &model.Blog{})
+	// 打开（不存在则创建）SQLite 文件，再迁移需要的模型
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "data.db")))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.User{}, &model.Blog{}); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, err := db.DB()
@@ -87,12 +92,15 @@ func TestReadmeQuickStart(t *testing.T) {
 
 ## 数据库与迁移
 
-`Database` 是 `string` 的别名，其值直接作为 glebarez/sqlite 的数据源名（文件路径或 DSN）。`Open` 先 `gorm.Open`，再对 `dst...` 执行 `AutoMigrate`：
+本包只定义模型，不负责开库。自己 `gorm.Open` + `AutoMigrate` 即可，数据源名（文件路径或 DSN）直接交给 `sqlite.Open`：
 
 ```go
 func TestReadmeOpen(t *testing.T) {
-	db, err := model.Database(filepath.Join(t.TempDir(), "data.db")).Open(&model.User{}, &model.Blog{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "data.db")))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.User{}, &model.Blog{}); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, err := db.DB()
@@ -103,9 +111,9 @@ func TestReadmeOpen(t *testing.T) {
 }
 ```
 
-- 迁移失败时返回的 `db` 仍然非 nil，错误来自 `AutoMigrate`，不要因为 `db != nil` 就忽略 `err`。
-- `Blog` 没有 belongs-to `User` 关联，`Open(&Blog{})` 不会再带出 `users`；需要 User 表时显式传入 `&User{}`。`CookieJar` 的 `cookies`、`Task` 的 `filters` / `request_logs` 是 has-many，也必须自己传入。
-- 表名按 GORM 约定：`users`、`blogs`、`tasks`、`filters`、`request_logs`、`cookie_jars`、`cookies`。
+- `AutoMigrate` 失败要当错误处理：`db` 非 nil 不代表迁移成功。
+- `Blog` 没有 belongs-to `User` 关联，`AutoMigrate(&Blog{})` 不会再带出 `users`；需要 User 表时显式传入 `&User{}`。`Task` 的 `filters` / `request_logs` 是 has-many，也必须自己传入。
+- 表名按 GORM 约定：`users`、`blogs`、`tasks`、`filters`、`request_logs`。
 
 ## 模型
 
@@ -233,16 +241,18 @@ SQLite 中实测创建的索引：
 | `idx_blogs` | blogs | `uid`,`site`,`time desc` |
 | `idx_match` | blogs | `mid`,`site`,`type`,`version` |
 | `idx_logs_query` | request_logs | `task_id` |
-| `idx_cookie_jars_deleted_at` | cookie_jars | `deleted_at` |
 
-`Task.DeletedAt` 与 `CookieJar.DeletedAt` 都标了 `gorm:"index"`；`RequestLog.TaskID` 的索引名固定为 `idx_logs_query`（见上文）。
+`Task.DeletedAt` 标了 `gorm:"index"`；`RequestLog.TaskID` 的索引名固定为 `idx_logs_query`（见上文）。
 
 `Blog.Match` 的 WHERE 条件正好覆盖 `idx_match` 的四列：`mid`、`site`、`type`、`version`。
 
 ```go
 func TestReadmeMatch(t *testing.T) {
-	db, err := model.Database(filepath.Join(t.TempDir(), "data.db")).Open(&model.User{}, &model.Blog{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "data.db")))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.User{}, &model.Blog{}); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, err := db.DB()
@@ -312,10 +322,10 @@ func TestReadmeBlogString(t *testing.T) {
 
 包内的实现：
 
-- `URLSerializer`：`Serializer[*url.URL, string]`，使用 `url.Parse`，在 `init` 中注册为 `url`，所以 `gorm:"serializer:url"` 开箱即用（`CookieJar.URL` 就是这么用的）。
+- `URLSerializer`：`Serializer[*url.URL, string]`，使用 `url.Parse`，没有注册名字，用前先 `schema.RegisterSerializer("url", model.URLSerializer)`。
 - `ErrorSerializer`：`Serializer[error, string]`，没有注册名字，需要自己注册后才能用 tag 引用。
 
-`serializer:url` 与 `serializer:json` 可以直接写在字段 tag 上，例如：
+注册好之后就能把名字写在字段 tag 上，例如（`serializer:json` 是 GORM 内置的，不用注册）：
 
 ```go
 type Endpoint struct {
@@ -324,10 +334,11 @@ type Endpoint struct {
 }
 ```
 
-`url` 由包的 `init` 注册；`json` 是 GORM 内置的序列化器。自定义序列化器先注册名字，再用 tag 引用：
+`url` 与 `error` 都要先注册名字，再用 tag 引用：
 
 ```go
 func TestReadmeSerializers(t *testing.T) {
+	schema.RegisterSerializer("url", model.URLSerializer)
 	schema.RegisterSerializer("error", model.ErrorSerializer)
 
 	type JobLog struct {
@@ -335,8 +346,11 @@ func TestReadmeSerializers(t *testing.T) {
 		Err error `gorm:"serializer:error"`
 	}
 
-	db, err := model.Database(filepath.Join(t.TempDir(), "serializer.db")).Open(&Endpoint{}, &JobLog{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "serializer.db")))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&Endpoint{}, &JobLog{}); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, err := db.DB()
@@ -375,64 +389,13 @@ func TestReadmeSerializers(t *testing.T) {
 
 `nil` error 会写成 NULL，读回仍为 `nil`。GORM 自带的 `serializer:json` 用于 `Extra`、`Assets`、`Result` 等字段，读写自动编解码 JSON。
 
-## Cookie 与 CookieJar
-
-`Cookie` 保存单个 cookie 的 `Name`、`Value`、`Quoted`，`CookieJar` 用一个 `*url.URL` 指定作用域，把 `http.CookieJar` 中的 cookie 持久化到数据库。
-
-```go
-func TestReadmeCookieJar(t *testing.T) {
-	db, err := model.Database(filepath.Join(t.TempDir(), "cookie.db")).Open(&model.CookieJar{}, &model.Cookie{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sqlDB.Close()
-
-	u, err := url.Parse("https://example.com/api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jar.SetCookies(u, []*http.Cookie{{Name: "session", Value: "abc"}})
-
-	record := &model.CookieJar{URL: u, Jar: jar}
-	if err := db.Create(record).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	var loaded model.CookieJar
-	if err := db.Preload("Cookies").First(&loaded, record.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	cookies := loaded.Jar.Cookies(u)
-	if len(cookies) != 1 || cookies[0].Name != "session" || cookies[0].Value != "abc" {
-		t.Fatalf("unexpected cookies: %+v", cookies)
-	}
-}
-```
-
-- `(*Cookie).From(*http.Cookie)` / `(*Cookie).To() *http.Cookie`：只搬运 `Name`、`Value`、`Quoted`，Path / Domain / Expires 不保存。
-- `FromHTTPCookies([]*http.Cookie) []Cookie`：跳过 `Name` 为空的 cookie。
-- `ToHTTPCookies([]Cookie) []*http.Cookie`：逐个调用 `To`。
-- `(*CookieJar).ReadFrom(http.CookieJar)`：把 `jar.Cookies(c.URL)` 追加到 `Cookies`（不先清空）。
-- `(*CookieJar).WriteTo(http.CookieJar)`：把 `Cookies` 通过 `SetCookies` 写进目标 jar；jar 为 nil 时不做任何事。
-- `AfterFind`：`Jar` 为 nil 时先 `cookiejar.New(nil)`，再 `WriteTo(Jar)`。
-- `BeforeSave`：`Jar` 非 nil 时执行 `ReadFrom(Jar)`。
-
 ## API
 
-### 数据库与模型
+### 模型
 
 | 符号 | 说明 |
 | --- | --- |
-| `type Database string` | SQLite 数据源名 |
-| `func (d Database) Open(dst ...any) (*gorm.DB, error)` | 打开数据库并 AutoMigrate |
+
 | `type User struct` | 用户模型，主键 `UID` |
 | `type Extra map[string]any` | 可 JSON 序列化的扩展字段 |
 | `type Role uint64` | 用户权限枚举 |
@@ -451,7 +414,7 @@ func TestReadmeCookieJar(t *testing.T) {
 | `func (f Filter) IsValid() bool` | 非零且 TaskID 非 0 |
 | `type RequestLog struct` | 一次请求的记录 |
 
-### 序列化器与 Cookie
+### 序列化器
 
 | 符号 | 说明 |
 | --- | --- |
@@ -460,19 +423,10 @@ func TestReadmeCookieJar(t *testing.T) {
 | `func (s Serializer[T, V]) Value(ctx context.Context, field *schema.Field, dst reflect.Value, fieldValue any) (any, error)` | 把字段值转成数据库值；nil 返回 nil，类型不符或 Valuer 出错时返回错误 |
 | `ErrorSerializer` | `Serializer[error, string]`，需自行注册名 |
 | `URLSerializer` | `Serializer[*url.URL, string]`，注册名 `url` |
-| `type Cookie struct` | cookie 存储模型 |
-| `func (c *Cookie) From(*http.Cookie)` / `To() *http.Cookie` | http.Cookie 与模型互转 |
-| `func FromHTTPCookies([]*http.Cookie) []Cookie` / `ToHTTPCookies([]Cookie) []*http.Cookie` | 批量互转，From 跳过空 Name |
-| `type CookieJar struct` | 按 URL 持久化 `http.CookieJar` |
-| `func (c *CookieJar) ReadFrom(http.CookieJar)` / `WriteTo(http.CookieJar)` | jar 与 Cookies 互相同步 |
-| `func (c *CookieJar) AfterFind(*gorm.DB) error` / `BeforeSave(*gorm.DB) error` | 查询后填充 Jar / 保存前同步 Cookies |
+
 
 ## 注意事项
 
 1. **`Task` / `RequestLog` 当前无法 AutoMigrate**：`RequestLog.Error` 的静态类型是 `error` 接口且没有 serializer tag，GORM v1.31.1 解析字段时报 `failed to parse field: Error, error: unsupported data type`；由于 `Task.Logs` 依赖它，`AutoMigrate(&Task{})` 同样失败。需要使用时，给 `Error` 加可用的 serializer tag 并注册对应序列化器（例如 `ErrorSerializer`）。
-2. **has-many 表要显式迁移**：`Open(&Blog{})` 不会再带出 `users`（`Blog` 已没有 `User` 关联）；需要 User 表时显式传入 `&User{}`。`CookieJar` 的 `cookies`、`Task` 的 `filters` / `request_logs` 也必须单独传入。
+2. **has-many 表要显式迁移**：`Open(&Blog{})` 不会再带出 `users`（`Blog` 已没有 `User` 关联）；需要 User 表时显式传入 `&User{}`。`Task` 的 `filters` / `request_logs` 也必须单独传入。
 3. **`BeforeCreate` 会重置主键**：`Blog` 与 `Task` 都会把 `ID` 置 0；`Blog` 还会清空 `Created`。所以 `Create` 永远是新增。`Plaintext` 不再自动生成，`Create` / `Save` 前都要自己填。
-4. **Cookie 会重复**：`Cookie` 没有主键，`BeforeSave` 又是追加而不是覆盖；对同一个 `CookieJar` 反复 `Save` 会让 `cookies` 行数持续增长。覆盖前应先清空 `Cookies` 或删除旧行。
-5. **查询 CookieJar 必须 Preload**：不写 `Preload("Cookies")` 时 `Cookies` 为空，`AfterFind` 不会把任何 cookie 写回 `Jar`。
-6. **`CookieJar.URL` 不能为 nil**：`ReadFrom` / `WriteTo` 会把它传给 `cookiejar`，nil 会触发空指针 panic。
-7. **软删除不级联**：`CookieJar.DeletedAt` 只隐藏 jar，不会删除对应的 `cookies` 行。
