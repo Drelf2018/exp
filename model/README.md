@@ -148,15 +148,25 @@ func TestReadmeRole(t *testing.T) {
 }
 ```
 
-### Post
+### Author
 
-`Post` 保存单条博文/评论的公共字段：
+`Author` 是博主信息，被 `Post` 内嵌，字段逐层提升（`post.UID`、`blog.Name` 都能直接用），JSON 输出也是平铺的。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `UID` | `string` | 博主标识符，索引 `idx_blogs` |
-| `Name` / `Desc` / `Avatar` / `Banner` | `string` | 博主昵称 / 简介 / 头像 / 头图 |
+| `UID` | `string` | 博主标识符，索引 `idx_blogs`（随 `Post` 落到 `blogs` 表） |
+| `Name` / `Desc` / `Avatar` / `Banner` | `string` | 昵称 / 简介 / 头像 / 头图 |
 | `Follower` / `Following` | `string` | 粉丝数 / 关注数（源码即为字符串） |
+
+博主信息单独抽出来，是为了能脱离博文构造：例如点赞转推时先建一个只带博主的 `Blog` 当外层卡片。
+
+### Post
+
+`Post` 保存单条博文/评论的公共字段，博主信息来自内嵌的 `Author`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `Author` | `Author` | 博主信息，内嵌（字段提升，JSON 平铺），见上文 |
 | `MID` | `string` | 博文标识符，列名固定为 `mid` |
 | `URL` | `string` | 博文链接 |
 | `Site` | `string` | 发布网站 |
@@ -173,7 +183,7 @@ func TestReadmeRole(t *testing.T) {
 
 ### Blog
 
-`Blog` 内嵌 `Post`，`Post` 的字段会被提升，可以直接用 `blog.UID` 访问；在结构体字面量里要写成 `Post: model.Post{...}`。
+`Blog` 内嵌 `Post`，`Post` 又内嵌 `Author`，字段逐层提升：`blog.UID`、`post.Name` 都能直接访问。结构体字面量两种写法都可以：直接写提升字段（`model.Blog{UID: ...}`），或显式写出内嵌（`Post: model.Post{Author: model.Author{...}}`）。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -402,6 +412,8 @@ func TestReadmeSerializers(t *testing.T) {
 | `Invalid` / `Normal` / `Trusted` / `Admin` / `Owner` | 权限常量（0~4） |
 | `func (r Role) IsAdmin() bool` | 是否为 Admin 或 Owner |
 | `func (r Role) IsOwner() bool` | 是否为 Owner |
+| `type Author struct` | 博主信息，被 `Post` 内嵌 |
+| `type Post struct` | 单条博文 / 评论的公共字段，内嵌 `Author` |
 | `type Blog struct` | 博文 / 评论模型 |
 | `func (b *Blog) Match(tx *gorm.DB) *gorm.DB` | 按 mid/site/type/version 匹配 |
 | `func (b *Blog) BeforeCreate(tx *gorm.DB) error` | 重置 ID/Created、处理 Reply |

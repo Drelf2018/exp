@@ -7,15 +7,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// Author 博主模型
+type Author struct {
+	UID       string `json:"uid" gorm:"index:idx_blogs"` // 博主标识符
+	Name      string `json:"name"`                       // 博主昵称
+	Desc      string `json:"desc"`                       // 个人简介
+	Avatar    string `json:"avatar"`                     // 头像链接
+	Banner    string `json:"banner"`                     // 头图链接
+	Follower  string `json:"follower"`                   // 粉丝数量
+	Following string `json:"following"`                  // 关注数量
+}
+
 // Post 单条博文模型
 type Post struct {
-	UID       string         `json:"uid" gorm:"index:idx_blogs"`                  // 博主标识符
-	Name      string         `json:"name"`                                        // 博主昵称
-	Desc      string         `json:"desc"`                                        // 个人简介
-	Avatar    string         `json:"avatar"`                                      // 头像链接
-	Banner    string         `json:"banner"`                                      // 头图链接
-	Follower  string         `json:"follower"`                                    // 粉丝数量
-	Following string         `json:"following"`                                   // 关注数量
+	Author
 	MID       string         `json:"mid" gorm:"column:mid;index:idx_match"`       // 博文标识符
 	URL       string         `json:"url"`                                         // 博文链接
 	Site      string         `json:"site" gorm:"index:idx_blogs;index:idx_match"` // 发布网站
