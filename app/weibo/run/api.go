@@ -10,31 +10,33 @@ import (
 
 	"github.com/Drelf2018/exp/model"
 	"github.com/Drelf2018/req"
-	"github.com/Drelf2018/req/method"
 )
 
-var session = req.DefaultSession.Clone().SetBaseURL("https://weibo.com/").SetHeader(map[string]string{
-	"Referer":          "https://weibo.com/",
-	"X-Requested-With": "XMLHttpRequest",
-})
+var session = req.NewSession(
+	req.ParseURL("https://weibo.com/"),
+	req.SetUserAgent(req.UserAgent),
+	req.SetHeaderMap(map[string]string{
+		"Referer":          "https://weibo.com/",
+		"X-Requested-With": "XMLHttpRequest",
+	}),
+)
 
-// CSRF 为请求头添加 X-Xsrf-Token
-type CSRF struct{}
+// XSRF 是 GET 请求构造器，直接嵌入结构体使用
+type XSRF struct {
+	http.CookieJar
 
-func (CSRF) XSRF() (string, string) {
-	return "XSRF-TOKEN", "X-Xsrf-Token"
+	// Token 零值时从 XSRF-TOKEN Cookie 取值，写进 X-Xsrf-Token 请求头。
+	Token string `req:"header:X-Xsrf-Token,omitempty" cookie:"XSRF-TOKEN"`
 }
 
-var _ method.APIXSRF = CSRF{}
+func (XSRF) Method() string {
+	return http.MethodGet
+}
 
 // ProfileInfo 获取博主信息
 type ProfileInfo struct {
-	CSRF
-	req.Get
-	http.CookieJar
-
-	// 博主标识符
-	UID string `req:"query"`
+	XSRF
+	UID string `req:"query"` // 博主标识符
 }
 
 func (ProfileInfo) RawURL() string {
@@ -47,6 +49,7 @@ type ProfileInfoResponse struct {
 	Ok   int `json:"ok"`
 	Data struct {
 		User struct {
+			IDStr             string `json:"idstr"`
 			AvatarHd          string `json:"avatar_hd"`
 			ScreenName        string `json:"screen_name"`
 			Description       string `json:"description"`
@@ -59,32 +62,46 @@ type ProfileInfoResponse struct {
 
 func (r ProfileInfoResponse) Unwrap() error {
 	if r.Ok != 1 {
-		return fmt.Errorf("failed to get profile info: %d", r.Ok)
+		return fmt.Errorf("weibo: get profile info: %d", r.Ok)
 	}
 	return nil
 }
 
-var _ req.Unwrap = (*ProfileInfoResponse)(nil)
+var _ req.Unwrap = ProfileInfoResponse{}
 
-func GetProfileInfo(ctx context.Context, uid string, jar http.CookieJar) (r ProfileInfoResponse, err error) {
-	err = session.ResultWithContext(ctx, ProfileInfo{UID: uid, CookieJar: jar}, &r)
-	return
+func (r ProfileInfoResponse) ToAuthor() model.Author {
+	banner, _, _ := strings.Cut(r.Data.User.CoverImagePhone, ";")
+	return model.Author{
+		UID:       r.Data.User.IDStr,
+		Name:      r.Data.User.ScreenName,
+		Desc:      r.Data.User.Description,
+		Avatar:    r.Data.User.AvatarHd,
+		Banner:    banner,
+		Follower:  r.Data.User.FollowersCountStr,
+		Following: strconv.Itoa(r.Data.User.FriendsCount),
+	}
+}
+
+// SetProfileInfo 完善博主信息
+func SetProfileInfo(ctx context.Context, blog *model.Blog, jar http.CookieJar) {
+	var r ProfileInfoResponse
+	err := session.ResultWithContext(ctx, ProfileInfo{CookieJar: jar, UID: blog.UID}, &r)
+	if err != nil {
+		blog.Extra["profile_info_error"] = err
+	} else {
+		blog.Author = r.ToAuthor()
+	}
+	if blog.Reply != nil {
+		SetProfileInfo(ctx, blog.Reply, jar)
+	}
 }
 
 // Mymlog 获取博文
 type Mymlog struct {
-	CSRF
-	req.Get
-	http.CookieJar
-
-	// 博主标识符
-	UID int `req:"query"`
-
-	// 查询页数，默认第 1 页
-	Page int `req:"query" default:"1"`
-
-	// 未知参数
-	Feature int `req:"query" default:"0"`
+	XSRF
+	UID     int `req:"query"`             // 博主标识符
+	Page    int `req:"query" default:"1"` // 查询页数，默认第 1 页
+	Feature int `req:"query" default:"0"` // 未知参数
 }
 
 func (Mymlog) RawURL() string {
@@ -142,7 +159,7 @@ func (mblog *Mblog) ToBlog() *model.Blog {
 		Version:   strconv.Itoa(mblog.EditCount),
 		Content:   mblog.Text,
 		Plaintext: mblog.TextRaw,
-		Extra: model.Extra{
+		Extra: map[string]any{
 			"device": mblog.Source,
 			"is_top": mblog.IsTop == 1,
 		},
@@ -170,21 +187,6 @@ func (mblog *Mblog) ToBlog() *model.Blog {
 	return blog
 }
 
-// SetProfileInfo 为博文设置微博博主信息
-func SetProfileInfo(ctx context.Context, blog *model.Blog, jar http.CookieJar) {
-	var r ProfileInfoResponse
-	r, blog.Extra["profile_info_error"] = GetProfileInfo(ctx, blog.UID, jar)
-	blog.Name = r.Data.User.ScreenName
-	blog.Desc = r.Data.User.Description
-	blog.Avatar = r.Data.User.AvatarHd
-	blog.Banner, _, _ = strings.Cut(r.Data.User.CoverImagePhone, ";")
-	blog.Follower = r.Data.User.FollowersCountStr
-	blog.Following = strconv.Itoa(r.Data.User.FriendsCount)
-	if blog.Reply != nil {
-		SetProfileInfo(ctx, blog.Reply, jar)
-	}
-}
-
 type MymlogResponse struct {
 	Ok      int    `json:"ok"`
 	Message string `json:"message"`
@@ -209,6 +211,6 @@ func (r MymlogResponse) Unwrap() error {
 var _ req.Unwrap = (*MymlogResponse)(nil)
 
 func GetMymlog(ctx context.Context, uid int, jar http.CookieJar) (r MymlogResponse, err error) {
-	err = session.ResultWithContext(ctx, Mymlog{CookieJar: jar, UID: uid}, &r)
+	err = session.ResultWithContext(ctx, Mymlog{XSRF: XSRF{CookieJar: jar}, UID: uid}, &r)
 	return
 }
