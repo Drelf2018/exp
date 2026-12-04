@@ -125,46 +125,69 @@ func TestReadmeDailyLevels(t *testing.T) {
 
 ```go
 type DingTalkHook struct {
-	*dingtalk.Bot                                 // 嵌入机器人，Name/Token/Secret/Keywords 直接可用
-	New func(*logrus.Entry) (dingtalk.Msg, error) // 自定义消息生成，为空时用 NewLoggerCard
+	Bot *dingtalk.Bot                    // 钉钉机器人，Name/Token/Secret/Keywords 直接可用
+	New func(*logrus.Entry) dingtalk.Msg // 自定义消息生成，为空时用 NewLoggerCard
 }
 
 func NewDingTalkHook(bot *dingtalk.Bot, levels ...logrus.Level) *DingTalkHook
 ```
 
-`levels` 为空表示全部等级。`Fire` 只做两件事：判断这条日志要不要发，把消息交给 `Bot.Send`。
+`levels` 为空表示全部等级。`Fire` 只做三件事：判断这条日志要不要发、把日志转成消息、交给 `send` 异步发送。
 
-### 只有 dingtalk 字段等于 Bot.Name 才转发
+### 转发规则：不写字段就是广播
 
-`Fire` 的第一道判断是 `entry.Data[hook.DingTalkKey] == d.Bot.Name`。字段不存在、或是别的机器人名，这条日志就与钩子无关；于是一个 logger 可以挂多个 `DingTalkHook`（不同群），日志只进入名称匹配的那个。`Bind(logger)` 返回补好该字段的 entry：
+`Fire` 先看 `entry.Context` 有没有 `hook.Skip` 标记，再看 `entry.Data[hook.DingTalkKey]`：
+
+| 日志上的 `dingtalk` 字段 | 结果 |
+| --- | --- |
+| 没写 | 挂着的所有 `DingTalkHook` 都发（广播） |
+| 等于自己的 `Bot.Name` | 只发给这个机器人 |
+| 等于别的机器人名 | 谁都不发 |
+| `entry.Context` 带 `hook.Skip` | 谁都不发 |
+
+一个 logger 挂多个机器人时，想定向就带上字段：
 
 ```go
-func TestReadmeDingTalkBind(t *testing.T) {
-	bot := &dingtalk.Bot{Name: "deploy", Keywords: []string{"部署"}}
-	ding := hook.NewDingTalkHook(bot)
-	logger := hook.New(logrus.InfoLevel, ding)
-	entry := ding.Bind(logger)
-	if entry.Data[hook.DingTalkKey] != "deploy" {
-		t.Fatalf("dingtalk field = %v", entry.Data[hook.DingTalkKey])
+func TestReadmeDingTalkRoute(t *testing.T) {
+	ding := hook.NewDingTalkHook(&dingtalk.Bot{Name: "deploy"})
+	ding.New = func(*logrus.Entry) dingtalk.Msg {
+		t.Fatal("日志指定了别的机器人，不应转发")
+		return nil
+	}
+	entry := logrus.NewEntry(logrus.New())
+	entry.Level = logrus.InfoLevel
+	entry.Data[hook.DingTalkKey] = "alert"
+	if err := ding.Fire(entry); err != nil {
+		t.Fatal(err)
 	}
 }
 ```
 
-`Bind` 只加字段、不加钩子，钩子必须事先在同一 logger 上。字段值按 `interface{}` 与字符串直接比较，写成数字之类不会匹配。
-
-### 同步发送：Sync 与 SyncKey
-
-默认 `Fire` 起 goroutine 发送（`go d.Send(entry.Logger, msg)`），不阻塞日志；异步失败用 `logger.Error(err)` 记一条。entry 的 `sync` 字段为布尔 `true` 时改为 `return d.Bot.Send(msg)`，失败会由 logrus 报告到 stderr（`Failed to fire hook: ...`），并中止该等级后续钩子。`hook.Sync` 就是现成的 `logrus.Fields{"sync": true}`：
+字段值按 `interface{}` 与 `Bot.Name` 字符串直接比较，写成数字之类不会匹配。想让某条日志谁也收不到，用 `hook.Skip`：
 
 ```go
-func TestReadmeSync(t *testing.T) {
-	if hook.Sync[hook.SyncKey] != true {
-		t.Fatalf("Sync = %v", hook.Sync)
+func TestReadmeSkip(t *testing.T) {
+	ding := hook.NewDingTalkHook(&dingtalk.Bot{Name: "deploy"})
+	ding.New = func(*logrus.Entry) dingtalk.Msg {
+		t.Fatal("带 Skip 标记的日志不应转发")
+		return nil
+	}
+	entry := logrus.NewEntry(logrus.New())
+	entry.Level = logrus.InfoLevel
+	entry.Context = hook.WithSkip(context.Background())
+	if err := ding.Fire(entry); err != nil {
+		t.Fatal(err)
 	}
 }
 ```
 
-判断写的是 `entry.Data[hook.SyncKey] == true`，只有布尔 `true` 生效，字符串 `"true"` 不会同步。
+`hook.Skip` 是现成的 `context.Context`；已经带着自己的 `ctx`（比如链路追踪）时用 `hook.WithSkip(ctx)` 包一层，别把原来的值丢掉。
+
+### 异步发送与失败回灌
+
+`Fire` 用 `go d.send(...)` 发送，不阻塞日志调用；代价是进程退出前没发完的消息会丢，包里也没提供 `Flush`。
+
+发送失败时 `send` 写一条 `logger.WithContext(hook.Skip).Error(err)`。这条错误日志带着 `Skip` 标记回灌，`Fire` 见到标记就跳过，所以不会自己喂自己；标记放在 `entry.Context` 而不是 `entry.Data`，控制台和日志文件里不会多出 `dingtalk:...` 之类的字段。
 
 ### 默认消息与关键词
 
@@ -177,18 +200,15 @@ func TestReadmeSync(t *testing.T) {
 ```go
 func TestReadmeCustomCard(t *testing.T) {
 	ding := hook.NewDingTalkHook(&dingtalk.Bot{Name: "deploy"})
-	ding.New = func(entry *logrus.Entry) (dingtalk.Msg, error) {
+	ding.New = func(entry *logrus.Entry) dingtalk.Msg {
 		card := hook.NewLoggerCard(entry)
 		card.Text.Banner = "![](https://example.com/banner.png)\n"
-		return card, nil
+		return card
 	}
 
 	entry := logrus.NewEntry(logrus.New())
 	entry.Level = logrus.InfoLevel
-	msg, err := ding.New(entry)
-	if err != nil {
-		t.Fatal(err)
-	}
+	msg := ding.New(entry)
 	card, ok := msg.(*hook.LoggerCard)
 	if !ok || card.Text.Banner == "" {
 		t.Fatalf("unexpected card: %#v", msg)
@@ -196,11 +216,11 @@ func TestReadmeCustomCard(t *testing.T) {
 }
 ```
 
-`New` 返回 error 时 `Fire` 直接返回该 error（同步、异步都一样）；也可以返回别的 `dingtalk.Msg` 实现，例如 `dingtalk.Markdown{...}`。
+`New` 必须返回非 nil 的 `dingtalk.Msg`（底层要调 `Type()`）；`Fire` 对 nil 做了兜底直接丢弃，但别依赖它。也可以返回别的实现，例如 `dingtalk.Markdown{...}`。
 
 ### 发送与错误处理
 
-`Send(logger, msg)` 发送消息，失败时写 `logger.Error`。`WithError(logger, fs...)` 返回一个“打错误日志”的函数：内部先放入 `dingtalk` 与 `logrus.ErrorKey`，再依次合并绑定的 `fs` 和调用时的 `fields`（后者覆盖同名键），最后 `entry.Error(title)`——`title` 成为卡片首行，`err` 的内容成为正文。
+`send(logger, msg)`（不导出）发送消息，失败时写一条带 `hook.Skip` 标记的 `logger.Error`——`Fire` 见到标记会跳过，所以不会回环，控制台也不会多出标记字段。`WithError(logger, fs...)` 返回一个“打错误日志”的函数：内部先放入 `dingtalk` 与 `logrus.ErrorKey`，再依次合并绑定的 `fs` 和调用时的 `fields`（后者覆盖同名键），最后 `entry.Error(title)`——`title` 成为卡片首行，`err` 的内容成为正文。
 
 `Error(out, fields...)` 先造一个只写 `out`、不挂 ConsoleHook 的新 logger，把钩子 `d` 挂上去，再返回 `WithError` 的结果，适合命令行工具：
 
@@ -238,23 +258,25 @@ type LoggerCard struct {
 
 `NewLoggerCard(entry *logrus.Entry) *LoggerCard` 的生成规则：
 
-1. 首行 header：entry 有 `header` 字段时直接用（按 `%s` 格式化，值应为 string）；否则先取 `"[" + strings.ToUpper(entry.Level.String()) + "]"`，再按序补：有 `error` 时补 `entry.Message` 并把正文换成错误内容；有 `title` 时补 `title`；有 `Caller` 时补 `filepath.Base(Caller.File)`；都没有就只留 `[LEVEL]`。
-2. `Title.Header = " " + header + "\n"`；`Title.Content` 是去掉 markdown 的正文（`stripmd.Strip`，结果非空时加换行）；`Title.Footer` 是 `2006-01-02 15:04:05` 格式的时间。
-3. `Text.Header = "### " + header + "\n\n"`；`Text.Content` 是正文经 `Prefix(message, "#### ")` 逐行加前缀；`Text.Footer = "###### " + 时间`。
-4. `banner` 变成 `![](url)` 放进 `Text.Banner`；`button`/`url` 分别填 `SingleTitle`/`SingleURL`。
+1. 首行 header：entry 有 `header` 字段时直接用它（不再加等级前缀）；否则是 `[LEVEL]` 拼接按序第一个存在的：`title`、非空的 `entry.Message`、`Caller` 的文件名，都没有就只留 `[LEVEL]`。消息本身就是卡片标题，所以普通日志只有首行和时间；一旦指定 `header` 或 `title`，消息就不再出现在卡片里。
+2. `Title.Header = " " + header + "\n"`；`Title.Footer` 是 `2006-01-02 15:04:05` 格式的时间；`Title.Content` 只有带 `error` 时才有，是去掉 markdown 的错误文本。
+3. `Text.Header = "###" + Title.Header + "\n"`（即 `### [LEVEL] 消息\n\n`）；`Text.Footer = "###### " + 时间`；`Text.Content` 只有带 `error` 时才有，是未去 markdown 的错误原文。
+4. `banner` 变成 `![](url)` 放进 `Text.Banner`（在 `Text.Header` 之前）；`button`/`url` 分别填 `SingleTitle`/`SingleURL`。
 
 一条带 `header`、`banner`、`button`、`url` 的 Info 日志，实际序列化结果（时间取自运行时）：
 
 ```json
 {
-  "title": " 构建成功\nv1.2.3 已发布\n2026-11-08 00:16:17",
-  "text": "![](https://example.com/b.png)\n### 构建成功\n\n#### v1.2.3 已发布\n\n###### 2026-11-08 00:16:17",
+  "title": " 构建成功\n2026-12-04 14:53:45",
+  "text": "![](https://example.com/b.png)\n### 构建成功\n\n###### 2026-12-04 14:53:45",
   "singleTitle": "查看构建",
   "singleURL": "https://example.com/ci/42"
 }
 ```
 
-带 `error` 字段时首行变成 `[ERROR] 消息`，正文换成错误内容，例如 `" [ERROR] 部署失败\nexit status 1\n2026-11-08 00:16:18"`。
+注意 `v1.2.3 已发布` 没进卡片：`header` 压住了消息，而正文只留给 `error`。现在没有字段能让“自定义首行”和消息同时出现。
+
+普通日志的卡片就是首行加时间；带 `error` 时正文才有内容，首行仍是 `[ERROR] 消息`（同时有 `title` 时是 `[ERROR] title`，有 `header` 时直接用它）。例如 `" [ERROR] 部署失败\nexit status 1\n2026-11-08 00:16:18"`。
 
 ## 完整示例
 
@@ -285,7 +307,7 @@ func TestReadmeDingTalk(t *testing.T) {
 	ding := hook.NewDingTalkHook(bot)
 	logger := hook.New(logrus.InfoLevel, ding)
 
-	entry := ding.Bind(logger)
+	entry := logger.WithField(hook.DingTalkKey, "deploy")
 	entry.Info("开始部署 v1.2.3")
 
 	entry = entry.WithFields(hook.Banner("https://example.com/b.png")).
@@ -293,7 +315,7 @@ func TestReadmeDingTalk(t *testing.T) {
 		WithFields(logrus.Fields{hook.HeaderKey: "构建成功"})
 	entry.Info("v1.2.3 已发布")
 
-	entry.WithFields(hook.Sync).Warn("请留意灰度比例")
+	entry.Warn("请留意灰度比例")
 
 	ding.WithError(logger)("部署失败", errors.New("exit status 1"))
 }
@@ -307,14 +329,13 @@ func TestReadmeDingTalk(t *testing.T) {
 
 | 符号 | 值 | 说明 |
 | --- | --- | --- |
-| `DingTalkKey` | `"dingtalk"` | 指定目标机器人名称的字段键 |
-| `SyncKey` | `"sync"` | 值为布尔真时同步发送 |
+| `DingTalkKey` | `"dingtalk"` | 指定目标机器人名称的字段键，不写即广播 |
+| `Skip` | `context.Context` | 所有机器人跳过这条日志的上下文，传给 `logger.WithContext` |
 | `BannerKey` | `"banner"` | 卡片头图链接的字段键 |
 | `HeaderKey` | `"header"` | 卡片首行文本的字段键 |
 | `TitleKey` | `"title"` | 无 header 时用于拼首行的标题字段键 |
 | `ButtonKey` | `"button"` | 跳转按钮文本的字段键 |
 | `URLKey` | `"url"` | 跳转按钮链接的字段键 |
-| `Sync` | `logrus.Fields{"sync": true}` | 现成的同步发送字段集合 |
 
 ### 函数
 
@@ -324,9 +345,9 @@ func TestReadmeDingTalk(t *testing.T) {
 | `NewDailyFileHook(layout string, levels ...logrus.Level) *DailyFileHook` | 创建按本地日期切文件的钩子，levels 为空视为全部等级 |
 | `NewDingTalkHook(bot *dingtalk.Bot, levels ...logrus.Level) *DingTalkHook` | 创建钉钉钩子，levels 为空视为全部等级 |
 | `NewLoggerCard(entry *logrus.Entry) *LoggerCard` | 按日志事件生成钉钉 actionCard |
+| `WithSkip(ctx context.Context) context.Context` | 给上下文加上“所有机器人跳过”的标记 |
 | `Banner(url string) logrus.Fields` | 设置头图的字段集合 |
 | `Button(text, url string) logrus.Fields` | 设置跳转按钮的字段集合 |
-| `Prefix(s, prefix string) string` | 给 `s` 的每一行加前缀 |
 | `IsSameDay(t1, t2 time.Time) bool` | 判断两个时间在本地时区是否同一天 |
 
 ### 类型与方法
@@ -336,9 +357,8 @@ func TestReadmeDingTalk(t *testing.T) {
 | `ConsoleHook []logrus.Level` | 控制台钩子，`Fire` 把 `entry.Bytes()` 写到 `os.Stderr` |
 | `DailyFileHook` | 按日切文件的钩子，导出字段只有 `Layout`；`Fire` 在日期变化时重开文件 |
 | `(*DailyFileHook) Close() error` | 关闭当前日志文件并重置内部日期；之后写入会重新打开 |
-| `DingTalkHook` | 钉钉钩子，嵌入 `*dingtalk.Bot`，导出字段 `New func(*logrus.Entry) (dingtalk.Msg, error)` |
-| `(*DingTalkHook) Bind(logger *logrus.Logger) *logrus.Entry` | 返回带 `dingtalk=Bot.Name` 字段的 entry |
-| `(*DingTalkHook) Send(logger *logrus.Logger, msg dingtalk.Msg)` | 发送消息，失败时写 `logger.Error` |
+| `DingTalkHook` | 钉钉钩子，导出字段 `Bot *dingtalk.Bot` 与 `New func(*logrus.Entry) dingtalk.Msg` |
+| `SkipContextKey` | 上下文键类型，`WithSkip` 用它写入跳过标记 |
 | `(*DingTalkHook) WithError(logger, fs ...logrus.Fields) func(title string, err error, fields ...logrus.Fields)` | 返回打印错误日志的函数 |
 | `(*DingTalkHook) Error(out io.Writer, fields ...logrus.Fields) func(title string, err error, fields ...logrus.Fields)` | 用只写 `out` 的临时 logger 打印错误 |
 | `CardLayout` | 卡片布局，字段 `Banner`/`Header`/`Content`/`Footer`；`String()` 顺序拼接，`MarshalJSON` 输出拼接后的 JSON 字符串 |
@@ -346,12 +366,12 @@ func TestReadmeDingTalk(t *testing.T) {
 
 ## 注意事项
 
-- `TestDingTalk` 默认 `t.Skip`；它原本是每秒打印一次的无限循环，并且需要真实 `Token`/`Secret`，只在手动设置环境变量时运行。
+- `TestReadmeDingTalk` 默认 `t.Skip`，需要真实 `Token`/`Secret`，只在手动设置环境变量时运行。
 - `New` 的 `level` 超出 0..6 会 panic（`AllLevels` 越界）。
 - ConsoleHook 固定写 `os.Stderr`，与 `logger.Out` 无关；改了 `Out` 会让日志出现两份。
 - 钉钉开启了关键词校验时 `Bot.Keywords` 必须非空，否则卡片不会追加关键词，消息被服务端拒收。
 - 每转发一条日志就发一次 HTTP 请求，量大时留意 `Bot.Limit`（每分钟限流）和 `Bot.Timeout`，或只用 `levels` 转发高等级日志。
+- 钉钉消息是异步发送的（`go d.send`），进程退出（包括 `os.Exit` 和 `logrus.Fatal`）前没发完的消息会丢；包里没有 `Flush`，需要确定性的话自己包一层队列。
 - 一个钩子的 `Fire` 返回错误会中止该等级后续钩子（logrus 的 `LevelHooks.Fire` 遇到错误即返回），错误打印在 stderr。
 - `NewLoggerCard` 依赖 entry 的 `Time`、`Level`、`Caller`；`logger.WithFields(...)` 得到的 entry 还没写入过，直接传进去会拿到零值时间（`0001-01-01 00:00:00`）和 `[PANIC]` 首行。它主要给 `Fire` 里的 entry 用。
-- `Prefix` 对空串仍返回前缀本身，所以空消息的卡片正文会多出一行空的 `#### `。
 - 按日文件名由 `entry.Time.Format(Layout)` 直接得到，不会先转本地时区；logrus 写入的 `entry.Time` 本来就是本地时间，通常无差异。

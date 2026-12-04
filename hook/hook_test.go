@@ -1,10 +1,13 @@
 package hook_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +71,7 @@ func TestReadmeDingTalk(t *testing.T) {
 	ding := hook.NewDingTalkHook(bot)
 	logger := hook.New(logrus.InfoLevel, ding)
 
-	entry := ding.Bind(logger)
+	entry := logger.WithField(hook.DingTalkKey, "deploy")
 	entry.Info("开始部署 v1.2.3")
 
 	entry = entry.WithFields(hook.Banner("https://example.com/b.png")).
@@ -76,7 +79,7 @@ func TestReadmeDingTalk(t *testing.T) {
 		WithFields(logrus.Fields{hook.HeaderKey: "构建成功"})
 	entry.Info("v1.2.3 已发布")
 
-	entry.WithFields(hook.Sync).Warn("请留意灰度比例")
+	entry.Warn("请留意灰度比例")
 
 	ding.WithError(logger)("部署失败", errors.New("exit status 1"))
 }
@@ -103,30 +106,31 @@ func TestReadmeDailyLevels(t *testing.T) {
 	}
 }
 
-func TestReadmeDingTalkBind(t *testing.T) {
-	bot := &dingtalk.Bot{Name: "deploy", Keywords: []string{"部署"}}
-	ding := hook.NewDingTalkHook(bot)
-	logger := hook.New(logrus.InfoLevel, ding)
-	entry := ding.Bind(logger)
-	if got := entry.Data[hook.DingTalkKey]; got != "deploy" {
-		t.Fatalf("dingtalk field = %v, want deploy", got)
+func TestReadmeDingTalkRoute(t *testing.T) {
+	ding := hook.NewDingTalkHook(&dingtalk.Bot{Name: "deploy"})
+	ding.New = func(*logrus.Entry) dingtalk.Msg {
+		t.Fatal("日志指定了别的机器人，不应转发")
+		return nil
+	}
+	entry := logrus.NewEntry(logrus.New())
+	entry.Level = logrus.InfoLevel
+	entry.Data[hook.DingTalkKey] = "alert"
+	if err := ding.Fire(entry); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestReadmeCustomCard(t *testing.T) {
 	ding := hook.NewDingTalkHook(&dingtalk.Bot{Name: "deploy"})
-	ding.New = func(entry *logrus.Entry) (dingtalk.Msg, error) {
+	ding.New = func(entry *logrus.Entry) dingtalk.Msg {
 		card := hook.NewLoggerCard(entry)
 		card.Text.Banner = "![](https://example.com/banner.png)\n"
-		return card, nil
+		return card
 	}
 
 	entry := logrus.NewEntry(logrus.New())
 	entry.Level = logrus.InfoLevel
-	msg, err := ding.New(entry)
-	if err != nil {
-		t.Fatal(err)
-	}
+	msg := ding.New(entry)
 	card, ok := msg.(*hook.LoggerCard)
 	if !ok {
 		t.Fatalf("msg type = %T, want *hook.LoggerCard", msg)
@@ -136,14 +140,137 @@ func TestReadmeCustomCard(t *testing.T) {
 	}
 }
 
+func newCardEntry(level logrus.Level, message string, data logrus.Fields) *logrus.Entry {
+	entry := logrus.NewEntry(logrus.New())
+	entry.Level = level
+	entry.Message = message
+	entry.Time = time.Date(2026, 12, 4, 14, 53, 45, 0, time.Local)
+	for k, v := range data {
+		entry.Data[k] = v
+	}
+	return entry
+}
+
+// TestNewLoggerCardHeader 固定首行的取值优先级
+func TestNewLoggerCardHeader(t *testing.T) {
+	cases := []struct {
+		name    string
+		message string
+		data    logrus.Fields
+		caller  *runtime.Frame
+		header  string
+		content string
+	}{
+		{
+			name:    "消息就是首行",
+			message: "服务启动",
+			header:  " [ERROR] 服务启动\n",
+		},
+		{
+			name:    "错误正文",
+			message: "部署失败",
+			data:    logrus.Fields{logrus.ErrorKey: errors.New("exit status 1")},
+			header:  " [ERROR] 部署失败\n",
+			content: "exit status 1",
+		},
+		{
+			name:    "标题压过消息",
+			message: "部署失败",
+			data:    logrus.Fields{hook.TitleKey: "构建", logrus.ErrorKey: errors.New("exit status 1")},
+			header:  " [ERROR] 构建\n",
+			content: "exit status 1",
+		},
+		{
+			name:    "自定义首行",
+			message: "v1.2.3 已发布",
+			data:    logrus.Fields{hook.HeaderKey: "构建成功"},
+			header:  " 构建成功\n",
+		},
+		{
+			name:   "调用位置兜底",
+			caller: &runtime.Frame{File: "/app/deploy.go", Line: 42},
+			header: " [ERROR] deploy.go\n",
+		},
+		{
+			name:   "仅等级",
+			header: " [ERROR]\n",
+		},
+	}
+	for _, c := range cases {
+		entry := newCardEntry(logrus.ErrorLevel, c.message, c.data)
+		entry.Caller = c.caller
+		card := hook.NewLoggerCard(entry)
+		if card.Title.Header != c.header {
+			t.Errorf("%s: header = %q, want %q", c.name, card.Title.Header, c.header)
+		}
+		if c.content == "" {
+			if card.Title.Content != "" {
+				t.Errorf("%s: content = %q, want empty", c.name, card.Title.Content)
+			}
+			continue
+		}
+		if !strings.Contains(card.Title.Content, c.content) {
+			t.Errorf("%s: content = %q, want containing %q", c.name, card.Title.Content, c.content)
+		}
+	}
+}
+
+// TestNewLoggerCardLayout 打印几种典型日志渲染出来的卡片
+func TestNewLoggerCardLayout(t *testing.T) {
+	cases := []struct {
+		name  string
+		entry *logrus.Entry
+	}{
+		{"普通信息", newCardEntry(logrus.InfoLevel, "服务启动", nil)},
+		{"带字段", newCardEntry(logrus.WarnLevel, "端口被占用", logrus.Fields{"port": 8080})},
+		{
+			"错误",
+			newCardEntry(logrus.ErrorLevel, "部署失败", logrus.Fields{
+				logrus.ErrorKey: errors.New("exit status 1"),
+			}),
+		},
+		{
+			"错误 + 标题",
+			newCardEntry(logrus.ErrorLevel, "部署失败", logrus.Fields{
+				hook.TitleKey:   "构建 v1.2.3",
+				logrus.ErrorKey: errors.New("exit status 1"),
+			}),
+		},
+		{
+			"头图 + 按钮",
+			newCardEntry(logrus.InfoLevel, "v1.2.3 已发布", logrus.Fields{
+				hook.BannerKey: "https://example.com/b.png",
+				hook.ButtonKey: "查看流水线",
+				hook.URLKey:    "https://example.com/ci/42",
+			}),
+		},
+	}
+	for _, c := range cases {
+		card := hook.NewLoggerCard(c.entry)
+		b, err := json.Marshal(card)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s\n  title: %q\n  text:  %q\n  json:  %s", c.name, card.Title.String(), card.Text.String(), b)
+	}
+}
+
 func TestReadmeErrorWriter(t *testing.T) {
 	ding := hook.NewDingTalkHook(&dingtalk.Bot{Name: "deploy"})
 	if report := ding.Error(io.Discard); report == nil {
 		t.Fatal("Error returned nil")
 	}
 }
-func TestReadmeSync(t *testing.T) {
-	if hook.Sync[hook.SyncKey] != true {
-		t.Fatalf("Sync = %v", hook.Sync)
+func TestReadmeSkip(t *testing.T) {
+	ding := hook.NewDingTalkHook(&dingtalk.Bot{Name: "deploy"})
+	ding.New = func(*logrus.Entry) dingtalk.Msg {
+		t.Fatal("带 Skip 标记的日志不应转发")
+		return nil
+	}
+	entry := logrus.NewEntry(logrus.New())
+	entry.Level = logrus.InfoLevel
+	entry.Context = hook.WithSkip(context.Background())
+	if err := ding.Fire(entry); err != nil {
+		t.Fatal(err)
 	}
 }
