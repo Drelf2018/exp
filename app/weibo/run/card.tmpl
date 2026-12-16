@@ -1,0 +1,10 @@
+{{define "blog"}}### {{.Name}}{{if (and .Title (ne .Type "like"))}} {{.Title}}{{end}}
+
+{{.Plaintext}}{{range images .Assets}}
+
+![]({{.}}){{end}}{{if .Reply}}
+
+{{template "blog" .Reply}}{{end}}{{end}}
+{{- template "blog" .}}
+
+###### {{.Time.Format "2006-01-02 15:04:05"}}

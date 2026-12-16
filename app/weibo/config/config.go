@@ -9,12 +9,10 @@ import (
 
 	"github.com/Drelf2018/dingtalk"
 	"github.com/Drelf2018/exp/qiniu"
-	"github.com/glebarez/sqlite"
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/viper"
 	"go.yaml.in/yaml/v3"
-	"gorm.io/gorm"
 )
 
 // DefaultPushURL 默认的推送微博接口地址。
@@ -25,21 +23,10 @@ type Logger struct {
 	Filename string `json:"filename" yaml:"filename" toml:"filename" long:"filename"`
 }
 
-type Database string
-
-func (d Database) Open(dst ...any) (*gorm.DB, error) {
-	db, err := gorm.Open(sqlite.Open(string(d)))
-	if err != nil {
-		return nil, err
-	}
-	return db, db.AutoMigrate(dst...)
-}
-
 type Options struct {
 	Weibo    int           `json:"weibo" yaml:"weibo" toml:"weibo" long:"weibo" description:"微博 UID"`
-	State    string        `json:"state" yaml:"state" toml:"state" long:"state" description:"浏览器用户数据文件名"`
 	Crontab  string        `json:"crontab" yaml:"crontab" toml:"crontab" long:"crontab" description:"刷新 Cookie 任务"`
-	Database Database      `json:"database" yaml:"database" toml:"database" long:"database" description:"数据库文件路径"`
+	Database string        `json:"database" yaml:"database" toml:"database" long:"database" description:"数据库文件路径"`
 	PushURL  string        `json:"push" yaml:"push" toml:"push" long:"push" description:"推送微博的接口地址"`
 	Logger   Logger        `json:"Logger" yaml:"Logger" toml:"Logger" group:"Logger" description:"日志等级和文件名格式"`
 	DingTalk *dingtalk.Bot `json:"DingTalk" yaml:"DingTalk" toml:"DingTalk" group:"DingTalk" description:"钉钉机器人"`
@@ -49,7 +36,6 @@ type Options struct {
 func Default() *Options {
 	return &Options{
 		Weibo:    123456,
-		State:    "state.json",
 		Crontab:  "0 4/6 * * *",
 		Database: "blogs.db",
 		PushURL:  DefaultPushURL,

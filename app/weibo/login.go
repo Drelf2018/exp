@@ -3,33 +3,27 @@
 package main
 
 // 登录：打开一个有头浏览器窗口，用户在这个浏览器里完成登录；准备就绪后新建一个空白窗口，
-// 程序把此时的用户信息数据保存到本地文件。
+// 程序把浏览器此刻保存的 Cookie 取出来，交给调用者写进数据库。
 //
-// 行为与已经被移除的命令行入口里的登录动作一致，只是登录态写去哪里由调用者给，
-// 不再依赖某个包级全局配置。
-//
-// login 只负责浏览器交互和落盘；调用者在成功后还要调用 run.ReloadState，把这份新登录态
-// 装进运行中的 CookieJar，否则健康的轮询仍会继续用旧 jar。
+// 登录态存在 blogs.db 里（Runner.SetLogin / run.StoreLogin），不再落 state.json。
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"sync"
 
 	"github.com/playwright-community/playwright-go"
 )
 
-// login 打开有头浏览器等待用户登录，然后把 storage state 写到 state。
-func login(state string) error {
+// login 打开有头浏览器等待用户登录，返回登录后浏览器里保存的 Cookie。
+func login() ([]playwright.Cookie, error) {
 	// 初始化浏览器
 	err := playwright.Install()
 	if err != nil {
-		return fmt.Errorf("安装 playwright 失败: %w", err)
+		return nil, fmt.Errorf("安装 playwright 失败: %w", err)
 	}
 	pw, err := playwright.Run()
 	if err != nil {
-		return fmt.Errorf("启动 playwright 失败: %w", err)
+		return nil, fmt.Errorf("启动 playwright 失败: %w", err)
 	}
 	defer pw.Stop()
 
@@ -47,27 +41,27 @@ func login(state string) error {
 		Headless: playwright.Bool(false),
 	})
 	if err != nil {
-		return fmt.Errorf("启动 Chromium 浏览器失败: %w", err)
+		return nil, fmt.Errorf("启动 Chromium 浏览器失败: %w", err)
 	}
 	defer browser.Close()
 
 	// 新建上下文
 	browserContext, err := browser.NewContext()
 	if err != nil {
-		return fmt.Errorf("获取浏览器上下文失败: %w", err)
+		return nil, fmt.Errorf("获取浏览器上下文失败: %w", err)
 	}
 	defer browserContext.Close()
 
 	// 新建页面
 	page, err := browserContext.NewPage()
 	if err != nil {
-		return fmt.Errorf("新建页面失败: %w", err)
+		return nil, fmt.Errorf("新建页面失败: %w", err)
 	}
 	defer page.Close()
 
 	// 访问微博主页登录
 	if _, err = page.Goto("https://weibo.com"); err != nil {
-		return fmt.Errorf("访问微博主页失败: %w", err)
+		return nil, fmt.Errorf("访问微博主页失败: %w", err)
 	}
 
 	// 等待登录：用户准备就绪后新建一个空白窗口，就认为登录完成。
@@ -81,17 +75,10 @@ func login(state string) error {
 	})
 	<-disconnected
 
-	// 保存状态
-	storage, err := browserContext.StorageState()
+	// 取出登录后的 Cookie，交给调用者写进数据库
+	cookies, err := browserContext.Cookies("https://weibo.com/")
 	if err != nil {
-		return fmt.Errorf("获取浏览器状态失败: %w", err)
+		return nil, fmt.Errorf("获取浏览器 Cookie 失败: %w", err)
 	}
-	b, err := json.Marshal(storage)
-	if err != nil {
-		return fmt.Errorf("序列化浏览器状态失败: %w", err)
-	}
-	if err := os.WriteFile(state, b, 0o600); err != nil {
-		return fmt.Errorf("写入浏览器状态失败: %w", err)
-	}
-	return nil
+	return cookies, nil
 }

@@ -3,28 +3,29 @@ module github.com/Drelf2018/exp/app/weibo
 go 1.27.0
 
 require (
-	github.com/Drelf2018/dingtalk v0.0.0-20261121100548-1386f24efc15
-	github.com/Drelf2018/exp/hook v0.0.0-20260303065024-61bf709e949d
+	github.com/Drelf2018/dingtalk v0.0.0-20261211080725-a38a47dea1ea
+	github.com/Drelf2018/exp/dbcookiejar v0.0.0-20261204081559-f0f9ee89758f
+	github.com/Drelf2018/exp/hook v0.0.0-20261204081559-f0f9ee89758f
 	github.com/Drelf2018/exp/model v0.0.0-20261203093503-c26fcd15c8b8
 	github.com/Drelf2018/exp/qiniu v0.0.0-20261107155625-10e16a86fa7b
 	github.com/Drelf2018/oksvg v0.0.0-20260917131324-fa2a7deddc23
-	github.com/Drelf2018/req v0.0.0-20261120064053-54d94b6ea36c
+	github.com/Drelf2018/req v0.0.0-20261208044923-204812988dfc
 	github.com/Drelf2018/systray v0.0.0-20260917135559-5c1775cf52bd
 	github.com/akavel/rsrc v0.10.2
 	github.com/biessek/golang-ico v0.0.0-20250805151044-6d8ea19fb761
 	github.com/glebarez/sqlite v1.11.0
 	github.com/go-viper/mapstructure/v2 v2.4.0
 	github.com/google/uuid v1.6.0
+	github.com/netresearch/go-cron v0.19.0
 	github.com/pelletier/go-toml/v2 v2.2.4
 	github.com/playwright-community/playwright-go v0.5200.1
-	github.com/robfig/cron/v3 v3.0.0
 	github.com/samber/slog-logrus/v2 v2.5.2
 	github.com/sirupsen/logrus v1.9.3
 	github.com/spf13/viper v1.21.0
 	go.yaml.in/yaml/v3 v3.0.4
 	golang.org/x/image v0.46.0
 	golang.org/x/sys v0.48.0
-	gorm.io/gorm v1.31.1
+	gorm.io/gorm v1.31.2
 )
 
 require (

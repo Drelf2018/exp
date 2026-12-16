@@ -14,6 +14,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -54,7 +55,29 @@ var iconData []byte
 var (
 	mu      sync.Mutex
 	running bool
+	wg      sync.WaitGroup
 )
+
+// runnerMu/runner 记录正在跑的监控实例：登录成功后用它把新 Cookie 写进内存 jar，
+// 监控线程退出时用它收尾。
+var (
+	runnerMu sync.Mutex
+	runner   *run.Runner
+)
+
+// setRunner 记录（或清空）正在跑的监控实例。
+func setRunner(r *run.Runner) {
+	runnerMu.Lock()
+	runner = r
+	runnerMu.Unlock()
+}
+
+// getRunner 取正在跑的监控实例，没有在跑时返回 nil。
+func getRunner() *run.Runner {
+	runnerMu.Lock()
+	defer runnerMu.Unlock()
+	return runner
+}
 
 // start 在后台启动监控；已经在跑就什么也不做。
 func start(ctx context.Context, cfg *config.Options) {
@@ -63,17 +86,15 @@ func start(ctx context.Context, cfg *config.Options) {
 		mu.Unlock()
 		return
 	}
-	// 登录态都没有时 Start 会白开一个浏览器再失败；先看一眼，省下这次启动。
-	// 用户点“登录”之后会再调一次 start。
-	if _, err := os.Stat(cfg.State); err != nil {
-		mu.Unlock()
-		slog.Warn("run: 还没有登录态，等待“登录”", "state", cfg.State)
-		return
-	}
 	running = true
 	mu.Unlock()
 
-	go serve(ctx, cfg)
+	// 记录一份在跑的监控；退出时要等它收尾完（关浏览器、flush Cookie）才能结束进程。
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		serve(ctx, cfg)
+	}()
 }
 
 // serve 跑一次 Start，然后驱动不会返回的轮询。Start 失败只报错并回到托盘，不退出程序。
@@ -88,12 +109,22 @@ func serve(ctx context.Context, cfg *config.Options) {
 	slog.Info("run: 启动")
 	m, err := run.Start(ctx, cfg)
 	if err != nil {
+		if errors.Is(err, run.ErrNoLogin) {
+			slog.Info("run: 还没有登录态，等待“登录”")
+			return
+		}
 		slog.Error("run: 启动失败", "error", err)
 		if e := showError("启动监控失败：" + err.Error()); e != nil {
 			slog.Error("show", "error", e)
 		}
 		return
 	}
+	// 记录运行中的实例，登录成功后用它更新内存 jar；退出时关掉它。
+	setRunner(m)
+	defer func() {
+		setRunner(nil)
+		m.Close()
+	}()
 	// 轮询获取微博
 	slog.Info("开始获取微博")
 	var last time.Time
@@ -110,7 +141,7 @@ func serve(ctx context.Context, cfg *config.Options) {
 			slog.Debug("获取微博 (+" + now.Sub(last).String() + ")")
 			var nonTop *run.Mblog
 			var avatar string
-			for _, mblog := range m.Run(ctx, now) {
+			for _, mblog := range m.Run(ctx) {
 				if nonTop == nil && mblog.IsTop != 1 {
 					nonTop = &mblog
 				}
@@ -193,8 +224,7 @@ func main() {
 
 	// 配置里的相对路径一律按数据目录解析成绝对路径，交给 run 包之后它们读写的位置就由
 	// 数据目录唯一决定，与进程工作目录无关。
-	cfg.State = resolvePath(cfg.State)
-	cfg.Database = config.Database(resolvePath(string(cfg.Database)))
+	cfg.Database = resolvePath(string(cfg.Database))
 	cfg.Logger.Filename = resolvePath(cfg.Logger.Filename)
 
 	// 仅 Windows，且必须在任何窗口出现之前调用：不调的话，缩放过的显示器报出来的图标
@@ -220,7 +250,11 @@ func main() {
 		systray.SetIcon(icon)
 		systray.SetTooltip(appName)
 		addMenuItems(ctx, opts, cfg)
-	}, cancel)
+	}, func() {
+		// 先取消上下文，再等监控线程把 Start 起来的资源收完，最后才让进程退出。
+		cancel()
+		wg.Wait()
+	})
 
 	slog.Info("the message loop ended")
 }

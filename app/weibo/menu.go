@@ -126,24 +126,29 @@ func addMenuItems(ctx context.Context, opts *options, cfg *config.Options) {
 			return
 		}
 		defer loginMu.Unlock()
-		if err := login(cfg.State); err != nil {
+		cookies, err := login()
+		if err != nil {
 			slog.Error("login", "error", err)
 			if e := showError("登录失败：" + err.Error()); e != nil {
 				slog.Error("show", "error", e)
 			}
 			return
 		}
-		slog.Info("login: 登录态已保存", "path", cfg.State)
-		// 运行中的轮询用的是内存 jar，不会自己回读文件；这里把刚写下的 state 重新装进
-		// 内存，下一次请求就能用上新登录态。
-		if err := run.ReloadState(cfg.State); err != nil {
-			slog.Error("login: 更新内存 CookieJar 失败", "error", err)
-			if e := showError("登录态已保存，但更新内存 CookieJar 失败：" + err.Error()); e != nil {
+		// Cookie 写进 blogs.db：监控在跑就直接写进它正在用的 jar，没在跑就留库等 Start 读回。
+		var saveErr error
+		if r := getRunner(); r != nil {
+			saveErr = r.SetLogin(cookies)
+		} else {
+			saveErr = run.StoreLogin(cfg.Database, cookies)
+		}
+		if saveErr != nil {
+			slog.Error("login: 保存登录态失败", "error", saveErr)
+			if e := showError("登录成功，但保存登录态失败：" + saveErr.Error()); e != nil {
 				slog.Error("show", "error", e)
 			}
-		} else {
-			slog.Info("login: 内存 CookieJar 已更新")
+			return
 		}
+		slog.Info("login: 登录态已写入数据库")
 		// 正在跑时 start 是空操作；之前启动失败或还没启动，就借这次登录重试。
 		start(ctx, cfg)
 	})
