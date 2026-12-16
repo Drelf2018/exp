@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 )
 
-//go:embed card.tmpl
+//go:embed notify.tmpl
 var tmplFS embed.FS
 
 // imageExts 支持的图片后缀
@@ -46,7 +46,7 @@ func images(assets []string) []string {
 }
 
 // tmpl 博文卡片模板
-var tmpl = template.Must(template.New("card.tmpl").Funcs(template.FuncMap{"images": images}).ParseFS(tmplFS, "card.tmpl"))
+var tmpl = template.Must(template.New("notify.tmpl").Funcs(template.FuncMap{"images": images}).ParseFS(tmplFS, "notify.tmpl"))
 
 // SendLink 发送链接
 func SendLink(ctx context.Context, bot *dingtalk.Bot, blog *model.Blog) error {

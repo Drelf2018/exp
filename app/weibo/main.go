@@ -226,6 +226,14 @@ func main() {
 	// 数据目录唯一决定，与进程工作目录无关。
 	cfg.Database = resolvePath(string(cfg.Database))
 	cfg.Logger.Filename = resolvePath(cfg.Logger.Filename)
+	cfg.Workflow = resolvePath(cfg.Workflow)
+
+	// 工作流文件不存在时把内置的默认工作流写过去，用户可以直接去数据目录里改。
+	if created, err := run.EnsureWorkflow(cfg.Workflow); err != nil {
+		slog.Warn("workflow: prepare failed", "path", cfg.Workflow, "error", err)
+	} else if created {
+		slog.Info("workflow: default created", "path", cfg.Workflow)
+	}
 
 	// 仅 Windows，且必须在任何窗口出现之前调用：不调的话，缩放过的显示器报出来的图标
 	// 度量还是 16 像素，系统只好把结果拉伸。

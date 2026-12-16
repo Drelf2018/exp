@@ -15,9 +15,6 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// DefaultPushURL 默认的推送微博接口地址。
-const DefaultPushURL = "https://api.nana7mi.link:8080/blog"
-
 type Logger struct {
 	Level    string `json:"level" yaml:"level" toml:"level" long:"level"`
 	Filename string `json:"filename" yaml:"filename" toml:"filename" long:"filename"`
@@ -27,7 +24,7 @@ type Options struct {
 	Weibo    int           `json:"weibo" yaml:"weibo" toml:"weibo" long:"weibo" description:"微博 UID"`
 	Crontab  string        `json:"crontab" yaml:"crontab" toml:"crontab" long:"crontab" description:"刷新 Cookie 任务"`
 	Database string        `json:"database" yaml:"database" toml:"database" long:"database" description:"数据库文件路径"`
-	PushURL  string        `json:"push" yaml:"push" toml:"push" long:"push" description:"推送微博的接口地址"`
+	Workflow string        `json:"workflow" yaml:"workflow" toml:"workflow" long:"workflow" description:"推送微博的工作流文件"`
 	Logger   Logger        `json:"Logger" yaml:"Logger" toml:"Logger" group:"Logger" description:"日志等级和文件名格式"`
 	DingTalk *dingtalk.Bot `json:"DingTalk" yaml:"DingTalk" toml:"DingTalk" group:"DingTalk" description:"钉钉机器人"`
 	Qiniu    *qiniu.Bucket `json:"Qiniu" yaml:"Qiniu" toml:"Qiniu" group:"Qiniu" description:"七牛云凭证"`
@@ -38,7 +35,7 @@ func Default() *Options {
 		Weibo:    123456,
 		Crontab:  "0 4/6 * * *",
 		Database: "blogs.db",
-		PushURL:  DefaultPushURL,
+		Workflow: "workflow.yml",
 		Logger: Logger{
 			Level:    "INFO",
 			Filename: "logs/2006-01-02.log",
@@ -96,9 +93,9 @@ func Load(path string) (*Options, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 旧配置文件没有 push 时沿用默认地址，避免把推送地址变成空串。
-	if opts.PushURL == "" {
-		opts.PushURL = DefaultPushURL
+	// 旧配置文件没有 workflow 时沿用默认工作流文件。
+	if opts.Workflow == "" {
+		opts.Workflow = "workflow.yml"
 	}
 	// qiniu.Bucket 现在叫 name；兼容旧配置里的 bucket 键。
 	if opts.Qiniu != nil && opts.Qiniu.Name == "" {

@@ -10,6 +10,7 @@ require (
 	github.com/Drelf2018/exp/qiniu v0.0.0-20261107155625-10e16a86fa7b
 	github.com/Drelf2018/oksvg v0.0.0-20260917131324-fa2a7deddc23
 	github.com/Drelf2018/req v0.0.0-20261208044923-204812988dfc
+	github.com/Drelf2018/req/template v0.0.0-20261208044923-204812988dfc
 	github.com/Drelf2018/systray v0.0.0-20260917135559-5c1775cf52bd
 	github.com/akavel/rsrc v0.10.2
 	github.com/biessek/golang-ico v0.0.0-20250805151044-6d8ea19fb761
@@ -30,7 +31,9 @@ require (
 
 require (
 	github.com/BurntSushi/toml v1.3.2 // indirect
+	github.com/PuerkitoBio/goquery v1.9.3 // indirect
 	github.com/alex-ant/gomath v0.0.0-20160516115720-89013a210a82 // indirect
+	github.com/andybalholm/cascadia v1.3.2 // indirect
 	github.com/antonfisher/nested-logrus-formatter v1.3.1 // indirect
 	github.com/deckarep/golang-set/v2 v2.8.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
@@ -45,6 +48,7 @@ require (
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/jsummers/gobmp v0.0.0-20230614200233-a9de23ed2e25 // indirect
 	github.com/mattn/go-isatty v0.0.17 // indirect
+	github.com/mattn/go-shellwords v1.0.12 // indirect
 	github.com/qiniu/go-sdk/v7 v7.25.6 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/sagikazarmark/locafero v0.11.0 // indirect
@@ -56,10 +60,14 @@ require (
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef // indirect
 	github.com/subosito/gotenv v1.6.0 // indirect
+	github.com/tidwall/gjson v1.18.0 // indirect
+	github.com/tidwall/match v1.1.1 // indirect
+	github.com/tidwall/pretty v1.2.1 // indirect
 	github.com/writeas/go-strip-markdown v2.0.1+incompatible // indirect
 	golang.org/x/net v0.59.0 // indirect
 	golang.org/x/sync v0.23.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
 	modernc.org/fileutil v1.2.0 // indirect
 	modernc.org/libc v1.22.5 // indirect
 	modernc.org/mathutil v1.6.0 // indirect

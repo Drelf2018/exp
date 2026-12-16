@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strconv"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/Drelf2018/exp/hook"
 	"github.com/Drelf2018/exp/model"
 	"github.com/Drelf2018/req/cookie"
-	"github.com/Drelf2018/req/method"
 	"github.com/playwright-community/playwright-go"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -138,43 +136,61 @@ func (r *Runner) scheduleJobs() error {
 	return nil
 }
 
-// notice 发送卡片（失败降级为链接），再把博文推送到推送接口。
-func (r *Runner) notice(ctx context.Context, send model.Blog) {
-	p := &send
-	// 微博对于用户点赞的微博，会把原微博直接返回，不带有本博主的信息，
-	// 这会导致读者理解成其他博主的动态，所以我们需要获取本博主信息，将点赞包装一层
-	if send.Type == "like" {
-		wrapper := &model.Blog{
-			UID:       strconv.Itoa(r.options.Weibo),
-			URL:       send.URL,
-			Time:      send.Time,
-			Plaintext: send.Title,
-			Extra:     map[string]any{},
-		}
-		// 完善本博主信息，并且将其点赞的微博作为回复包装一层
-		SetProfileInfo(ctx, wrapper, r.jar)
-		wrapper.Reply, p = p, wrapper
-	}
-	// 发送卡片失败则退避为发送链接
-	err := SendActionCard(ctx, r.options.DingTalk, p)
+// PushDingTalk 将微博推送至钉钉，优先发送卡片消息，如果失败则退避为发送链接
+func (r *Runner) PushDingTalk(ctx context.Context, blog *model.Blog) {
+	err := SendActionCard(ctx, r.options.DingTalk, blog)
 	if err != nil {
 		r.logger.WithError(err).Error("发送卡片失败")
-		err = SendLink(ctx, r.options.DingTalk, p)
+		err = SendLink(ctx, r.options.DingTalk, blog)
 		if err != nil {
 			r.logger.WithError(err).Error("发送链接失败")
 		}
 	}
-	// 推送微博
-	reader, err := method.NewJSONReader(p)
-	if err != nil {
-		r.logger.WithError(err).Error("序列化微博失败")
-	}
-	resp, err := http.Post(r.options.PushURL, "application/json", reader)
+}
+
+// PushWorkflow 将微博推送至工作流，会记录每个请求的响应
+func (r *Runner) PushWorkflow(ctx context.Context, blog *model.Blog) {
+	w, err := Push(ctx, r.options.Workflow, blog)
 	if err != nil {
 		r.logger.WithError(err).Error("推送微博失败")
 		return
 	}
-	resp.Body.Close()
+	logged := false
+	for id, job := range w.Jobs {
+		for _, step := range job.Steps {
+			if text, err := step.Text(); err == nil && text != "" {
+				r.logger.WithFields(logrus.Fields{"id": id, "name": job.Name, "response": text}).Info("推送微博成功")
+				logged = true
+			}
+		}
+	}
+	if !logged {
+		r.logger.Info("推送微博成功")
+	}
+}
+
+// Push 发送卡片（失败降级为链接），再按工作流推送博文。
+//
+// blog 指向 Run 在启动 goroutine 之前拷贝好的快照，这里可以放心读，不会和后续
+// db.Create 对原博文的改写互相干扰。点赞博文会被换成带本博主信息的 wrapper，原博文挂到
+// wrapper.Reply 上，所以这里的根节点（参数 blog）允许被重新指向。
+func (r *Runner) Push(ctx context.Context, blog *model.Blog) {
+	// 微博对于用户点赞的微博，会把原微博直接返回，不带有本博主的信息，
+	// 这会导致读者理解成其他博主的动态，所以我们需要获取本博主信息，将点赞包装一层
+	if blog.Type == "like" {
+		wrapper := &model.Blog{
+			UID:       strconv.Itoa(r.options.Weibo),
+			URL:       blog.URL,
+			Time:      blog.Time,
+			Plaintext: blog.Title,
+			Extra:     map[string]any{},
+		}
+		// 完善本博主信息，并且将其点赞的微博作为回复包装一层
+		SetProfileInfo(ctx, wrapper, r.jar)
+		wrapper.Reply, blog = blog, wrapper
+	}
+	r.PushDingTalk(ctx, blog)
+	r.PushWorkflow(ctx, blog)
 }
 
 // SetLogin 把登录拿到的 Cookie 写进监控正在用的 jar
@@ -211,8 +227,9 @@ func (r *Runner) Run(ctx context.Context) []Mblog {
 		SetProfileInfo(ctx, blog, r.jar)
 		// 把资源转存到七牛，不改变原链接。先快照链接，避免和 db.Create 的 BeforeCreate 竞争。
 		go r.transferAssets(ctx, collectAssets(blog))
-		// 通过钉钉和链接推送微博
-		go r.notice(ctx, *blog)
+		// 通过钉钉和链接推送微博；先拷贝一份快照，避免与后面的 db.Create 并发改写 blog
+		copyBlog := *blog
+		go r.Push(ctx, &copyBlog)
 		// 写入数据库
 		r.logger.Info(blog)
 		err := r.db.Create(blog).Error

@@ -1,0 +1,9 @@
+name: 推送微博
+env:
+  url: http://127.0.0.1:8080/blog
+jobs:
+  notice:
+    name: 推送微博
+    steps:
+      - name: 发送博文
+        curl: '{{ env.url }} -X POST -H "Content-Type: application/json" -d {{ json env.blog | printf "%q" }}'

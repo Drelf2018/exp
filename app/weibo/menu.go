@@ -9,12 +9,10 @@ package main
 import (
 	"context"
 	"log/slog"
-	"net/http"
 	"sync"
 
 	"github.com/Drelf2018/exp/app/weibo/config"
 	"github.com/Drelf2018/exp/app/weibo/run"
-	"github.com/Drelf2018/req/method"
 	"github.com/Drelf2018/systray"
 )
 
@@ -70,16 +68,10 @@ func addMenuItems(ctx context.Context, opts *options, cfg *config.Options) {
 	// 推送最新微博
 	mSend := systray.AddMenuItem("推送最新微博", "推送最新微博")
 	onClick(mSend, func() {
-		r, err := method.NewJSONReader(lastBlog.ToBlog())
+		_, err := run.Push(ctx, cfg.Workflow, lastBlog.ToBlog())
 		if err != nil {
-			slog.Warn("序列化微博失败")
+			slog.Warn("推送微博失败", "error", err)
 		}
-		resp, err := http.Post(cfg.PushURL, "application/json", r)
-		if err != nil {
-			slog.Warn("推送微博失败")
-			return
-		}
-		resp.Body.Close()
 	})
 
 	systray.AddSeparator()
