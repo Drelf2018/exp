@@ -77,7 +77,7 @@ func appDataPath(name string) string {
 
 // resolvePath 把一个本地路径变成绝对路径：相对路径一律落在数据目录下，绝对路径原样返回。
 //
-// 配置里的 State、Database、Logger.Filename 都是相对路径写法，运行时全部经过这里，
+// 配置里的 Database、Logger、Workflow 都是相对路径写法，运行时全部经过这里，
 // 再交给 run 包——这样它们落在哪里由数据目录唯一决定，与进程工作目录无关。
 func resolvePath(path string) string {
 	if path == "" || filepath.IsAbs(path) {
@@ -90,7 +90,7 @@ func resolvePath(path string) string {
 }
 
 // logPath 是这个程序写自己诊断信息的地方。注意它是托盘的诊断日志，与 run 包里按天轮转的
-// 业务日志（config 里的 Logger.Filename）不是一回事。
+// 业务日志（config 里的 Logger）不是一回事。
 func logPath() string {
 	return appDataPath("app.log")
 }

@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/Drelf2018/dingtalk v0.0.0-20261211080725-a38a47dea1ea
 	github.com/Drelf2018/exp/dbcookiejar v0.0.0-20261204081559-f0f9ee89758f
-	github.com/Drelf2018/exp/hook v0.0.0-20261204081559-f0f9ee89758f
+	github.com/Drelf2018/exp/hook v0.0.0-20261217122128-12ba14059673
 	github.com/Drelf2018/exp/model v0.0.0-20261203093503-c26fcd15c8b8
 	github.com/Drelf2018/exp/qiniu v0.0.0-20261107155625-10e16a86fa7b
 	github.com/Drelf2018/oksvg v0.0.0-20260917131324-fa2a7deddc23

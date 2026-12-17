@@ -68,10 +68,18 @@ func addMenuItems(ctx context.Context, opts *options, cfg *config.Options) {
 	// 推送最新微博
 	mSend := systray.AddMenuItem("推送最新微博", "推送最新微博")
 	onClick(mSend, func() {
-		_, err := run.Push(ctx, cfg.Workflow, lastBlog.ToBlog())
-		if err != nil {
-			slog.Warn("推送微博失败", "error", err)
+		if lastBlog.Mid == "" {
+			slog.Warn("推送微博失败", "error", "还没有拉取到微博")
+			return
 		}
+		r := getRunner()
+		if r == nil {
+			slog.Warn("推送微博失败", "error", "监控未在运行")
+			return
+		}
+		// 与自动推送走同一条链路：结果与响应记进业务日志；这里先在托盘日志留一条痕迹
+		slog.Info("推送最新微博", "mid", lastBlog.Mid)
+		r.PushWorkflow(ctx, lastBlog.ToBlog())
 	})
 
 	systray.AddSeparator()

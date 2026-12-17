@@ -36,49 +36,52 @@ type Runner struct {
 }
 
 // Start 完成所有可能失败的初始化；成功之后由调用者反复调用 Run。
-func Start(ctx context.Context, options *config.Options) (r *Runner, err error) {
-	// 初始化日志：控制台按配置等级输出，文件和钉钉按各自的等级转发。
-	level, err := logrus.ParseLevel(options.Logger.Level)
-	if err != nil {
-		return nil, fmt.Errorf("日志等级错误: %w", err)
-	}
-	r = &Runner{
-		options:   options,
-		logger:    hook.New(level, hook.NewDailyFileHook(options.Logger.Filename), hook.NewDingTalkHook(options.DingTalk, logrus.ErrorLevel)),
+func Start(ctx context.Context, options *config.Options) (*Runner, error) {
+	// 初始化日志
+	r := &Runner{
+		options: options,
+		logger: hook.New(
+			hook.NewDailyFileHook(options.Logger),
+			hook.NewDingTalkHook(options.DingTalk, logrus.ErrorLevel),
+		),
 		throttler: &ErrorThrottler{Threshold: 2, Window: 30 * time.Second, Cooldown: 10 * time.Minute},
 	}
 	// 启动失败时把已经拿到的资源收掉；成功时它们留给 Run 一直使用。
-	defer func() {
-		if err != nil {
-			r.Close()
-		}
-	}()
-	// 登录态存在 blogs.db 里，先把数据库和 Cookie 读回来
-	// 验证通过之前不开浏览器，没有登录态时也不用白白拉起 Chromium
-	r.logger.Debug("初始化数据库")
-	if r.db, err = openDB(options.Database); err != nil {
-		return nil, err
-	}
-	if r.jar, err = loadJar(r.db); err != nil {
-		return nil, err
-	}
-	if len(r.jar.Cookies(session.BaseURL)) == 0 {
-		return nil, ErrNoLogin
-	}
-	// 验证 Cookie
-	r.logger.Debug("验证 Cookie")
-	if _, err = GetMymlog(ctx, options.Weibo, r.jar); err != nil {
-		return nil, fmt.Errorf("验证 Cookie 失败: %w", err)
-	}
-	// 初始化浏览器，留给 Cookie 保活截图用
-	if err = r.launchBrowser(); err != nil {
-		return nil, err
-	}
-	// 数据库和浏览器都就绪之后，再注册定时任务并启动调度器。
-	if err = r.scheduleJobs(); err != nil {
+	if err := r.start(ctx); err != nil {
+		r.Close()
 		return nil, err
 	}
 	return r, nil
+}
+
+// start 做 Start 里所有可能失败的初始化；失败时由 Start 收尾已经拿到的资源。
+func (r *Runner) start(ctx context.Context) (err error) {
+	// 登录态存在 blogs.db 里，先把数据库和 Cookie 读回来
+	// 验证通过之前不开浏览器，没有登录态时也不用白白拉起 Chromium
+	r.logger.Debug("初始化数据库")
+	if r.db, err = openDB(r.options.Database); err != nil {
+		return err
+	}
+	if r.jar, err = loadJar(r.db); err != nil {
+		return err
+	}
+	if len(r.jar.Cookies(session.BaseURL)) == 0 {
+		return ErrNoLogin
+	}
+	// 验证 Cookie
+	r.logger.Debug("验证 Cookie")
+	if _, err = GetMymlog(ctx, r.options.Weibo, r.jar); err != nil {
+		return fmt.Errorf("验证 Cookie 失败: %w", err)
+	}
+	// 初始化浏览器，留给 Cookie 保活截图用
+	if err = r.launchBrowser(); err != nil {
+		return err
+	}
+	// 数据库和浏览器都就绪之后，再注册定时任务并启动调度器。
+	if err = r.scheduleJobs(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // launchBrowser 安装并启动 Playwright，再拉一个 Chromium。
@@ -242,12 +245,22 @@ func (r *Runner) Run(ctx context.Context) []Mblog {
 
 // Close 收尾：停调度、把待写 Cookie 落库、关浏览器和 Playwright。
 func (r *Runner) Close() {
+	if r == nil {
+		return
+	}
 	if r.cron != nil {
 		r.cron.Stop()
 	}
 	if r.jar != nil {
 		if err := r.jar.Flush(); err != nil {
 			r.logger.WithError(err).Error("保存 Cookie 失败")
+		}
+	}
+	if r.db != nil {
+		if sqlDB, err := r.db.DB(); err == nil {
+			if err := sqlDB.Close(); err != nil {
+				r.logger.WithError(err).Warn("关闭数据库失败")
+			}
 		}
 	}
 	if r.browser != nil {

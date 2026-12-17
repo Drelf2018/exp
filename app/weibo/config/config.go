@@ -15,17 +15,12 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-type Logger struct {
-	Level    string `json:"level" yaml:"level" toml:"level" long:"level"`
-	Filename string `json:"filename" yaml:"filename" toml:"filename" long:"filename"`
-}
-
 type Options struct {
 	Weibo    int           `json:"weibo" yaml:"weibo" toml:"weibo" long:"weibo" description:"微博 UID"`
+	Logger   string        `json:"logger" yaml:"logger" toml:"logger" group:"logger" description:"日志文件名格式"`
 	Crontab  string        `json:"crontab" yaml:"crontab" toml:"crontab" long:"crontab" description:"刷新 Cookie 任务"`
 	Database string        `json:"database" yaml:"database" toml:"database" long:"database" description:"数据库文件路径"`
 	Workflow string        `json:"workflow" yaml:"workflow" toml:"workflow" long:"workflow" description:"推送微博的工作流文件"`
-	Logger   Logger        `json:"Logger" yaml:"Logger" toml:"Logger" group:"Logger" description:"日志等级和文件名格式"`
 	DingTalk *dingtalk.Bot `json:"DingTalk" yaml:"DingTalk" toml:"DingTalk" group:"DingTalk" description:"钉钉机器人"`
 	Qiniu    *qiniu.Bucket `json:"Qiniu" yaml:"Qiniu" toml:"Qiniu" group:"Qiniu" description:"七牛云凭证"`
 }
@@ -36,10 +31,7 @@ func Default() *Options {
 		Crontab:  "0 4/6 * * *",
 		Database: "blogs.db",
 		Workflow: "workflow.yml",
-		Logger: Logger{
-			Level:    "INFO",
-			Filename: "logs/2006-01-02.log",
-		},
+		Logger:   "logs/2006-01-02.log",
 		DingTalk: &dingtalk.Bot{
 			Name:   "Bot",
 			Token:  "***",
@@ -93,15 +85,12 @@ func Load(path string) (*Options, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 旧配置文件没有 workflow 时沿用默认工作流文件。
+	// 没有配置 workflow / logger 时用默认值。
 	if opts.Workflow == "" {
 		opts.Workflow = "workflow.yml"
 	}
-	// qiniu.Bucket 现在叫 name；兼容旧配置里的 bucket 键。
-	if opts.Qiniu != nil && opts.Qiniu.Name == "" {
-		if legacy := v.GetString("Qiniu.bucket"); legacy != "" {
-			opts.Qiniu.Name = legacy
-		}
+	if opts.Logger == "" {
+		opts.Logger = "logs/2006-01-02.log"
 	}
 	return &opts, nil
 }

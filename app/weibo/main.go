@@ -225,7 +225,7 @@ func main() {
 	// 配置里的相对路径一律按数据目录解析成绝对路径，交给 run 包之后它们读写的位置就由
 	// 数据目录唯一决定，与进程工作目录无关。
 	cfg.Database = resolvePath(string(cfg.Database))
-	cfg.Logger.Filename = resolvePath(cfg.Logger.Filename)
+	cfg.Logger = resolvePath(cfg.Logger)
 	cfg.Workflow = resolvePath(cfg.Workflow)
 
 	// 工作流文件不存在时把内置的默认工作流写过去，用户可以直接去数据目录里改。
