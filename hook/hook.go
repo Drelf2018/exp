@@ -8,7 +8,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-func New(level logrus.Level, hooks ...logrus.Hook) *logrus.Logger {
+// New 用来创建一个个性化 *logrus.Logger，可添加自定义 Hook。
+func New(hooks ...logrus.Hook) *logrus.Logger {
 	logger := &logrus.Logger{
 		Out:   io.Discard,
 		Hooks: make(logrus.LevelHooks),
@@ -21,7 +22,6 @@ func New(level logrus.Level, hooks ...logrus.Hook) *logrus.Logger {
 		ReportCaller: true,
 		Level:        logrus.TraceLevel,
 	}
-	logger.AddHook(ConsoleHook(logrus.AllLevels[:level+1]))
 	for _, hook := range hooks {
 		logger.AddHook(hook)
 	}

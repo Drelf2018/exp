@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/Drelf2018/exp/hook"
-	"github.com/sirupsen/logrus"
 )
 
 func TestReadmeQuickStart(t *testing.T) {
@@ -44,7 +43,7 @@ func TestReadmeQuickStart(t *testing.T) {
 
 	daily := hook.NewDailyFileHook(filepath.Join("2006-01-02", "app.log"))
 	defer daily.Close()
-	logger := hook.New(logrus.InfoLevel, daily)
+	logger := hook.New(daily)
 
 	logger.Info("服务启动")
 	logger.WithField("port", 8080).Warn("端口被占用")
@@ -61,7 +60,7 @@ func TestReadmeQuickStart(t *testing.T) {
 
 完整测试见 [hook/hook_test.go](hook/hook_test.go)。测试里先切到 `t.TempDir()`，实际项目把 layout 换成 `logs/2006-01-02/app.log` 即可。
 
-两条日志都会追加写入 `logs/<日期>/app.log`，但只有 Info 及以上打印到 stderr。控制台每行形如 `时间 [LEVEL] [字段...] 消息`，例如（时间为运行时刻）：
+两条日志都会追加写入 `logs/<日期>/app.log`。示例没有挂控制台钩子，所以不会打印到 stderr；需要控制台输出时自己加一个 `hook.ConsoleHook`（见下文「ConsoleHook」），每行形如 `时间 [LEVEL] [字段...] 消息`，例如（时间为运行时刻）：
 
 ```text
 2026-11-08 00:15:03 [INFO] 服务启动
@@ -71,7 +70,7 @@ func TestReadmeQuickStart(t *testing.T) {
 ## New：组装 logger
 
 ```go
-func New(level logrus.Level, hooks ...logrus.Hook) *logrus.Logger
+func New(hooks ...logrus.Hook) *logrus.Logger
 ```
 
 返回普通的 `*logrus.Logger`，固定配置：
@@ -81,7 +80,7 @@ func New(level logrus.Level, hooks ...logrus.Hook) *logrus.Logger
 - `ReportCaller: true`：每条 entry 带 `Caller`（卡片会用到 `Caller.File`），但行内不打印调用位置。
 - `Level: logrus.TraceLevel`：所有等级都会进入钩子。
 
-`level` 只约束控制台：内部先 `AddHook(ConsoleHook(logrus.AllLevels[:level+1]))`，再按参数顺序添加 `hooks`。所以 Debug、Trace 不打印到控制台，但其它钩子仍会收到。`level` 必须在 `PanicLevel`(0) 到 `TraceLevel`(6) 之间，传 7 会在 `AllLevels[:8]` 处切片越界 panic。
+`hooks` 按参数顺序挂上。`New` **不自动挂** `ConsoleHook`：需要控制台输出时自己传一个，并放在其他钩子之后（原因见下一节）。Debug、Trace 是否打印也由传入的 `ConsoleHook` 等级决定。
 
 ## ConsoleHook：写 stderr
 
@@ -89,7 +88,18 @@ func New(level logrus.Level, hooks ...logrus.Hook) *logrus.Logger
 type ConsoleHook []logrus.Level
 ```
 
-`Levels()` 直接返回自身；`Fire` 用 `entry.Bytes()` 格式化 entry 后写入 `os.Stderr`。它绕过 `logger.Out`：`SetOutput` 改变不了控制台去向，而把 `Out` 换成非 Discard 目标会让同一条日志输出两遍。`New` 已按 `level` 挂好一个，想让更低的等级也打印就再加一个，例如同时补上 Debug 与 Trace：`logger.AddHook(hook.ConsoleHook{logrus.DebugLevel, logrus.TraceLevel})`。
+`Levels()` 直接返回自身；`Fire` 用 `entry.Bytes()` 格式化 entry 后写入 `os.Stderr`。它绕过 `logger.Out`：`SetOutput` 改变不了控制台去向，而把 `Out` 换成非 Discard 目标会让同一条日志输出两遍。
+
+`New` 不自动挂它，需要时自己传，并且**放在其他钩子之后**：没有控制台时（例如 `-H=windowsgui` 从资源管理器启动）`os.Stderr` 不可写，`Fire` 会返回错误；logrus 的 `LevelHooks.Fire` 遇到错误即中止，排在前面就会连累同一等级后面的文件、钉钉钩子。例如：
+
+```go
+logger := hook.New(
+	daily,
+	hook.ConsoleHook(logrus.AllLevels[:logrus.InfoLevel+1]),
+)
+```
+
+这样 `Panic`～`Info` 会打印到 stderr，Debug、Trace 仍然只进文件钩子；想同时补上 Debug 与 Trace，把等级加在最后那个 `ConsoleHook` 里即可。
 
 ## DailyFileHook：按本地日期切文件
 
@@ -112,7 +122,7 @@ func NewDailyFileHook(layout string, levels ...logrus.Level) *DailyFileHook
 func TestReadmeDailyLevels(t *testing.T) {
 	daily := hook.NewDailyFileHook("logs/2006-01-02/app.log", logrus.InfoLevel, logrus.ErrorLevel)
 	defer daily.Close()
-	logger := hook.New(logrus.InfoLevel, daily)
+	logger := hook.New(daily)
 
 	logger.Info("info")
 	logger.Error("error")
@@ -290,7 +300,6 @@ import (
 
 	"github.com/Drelf2018/dingtalk"
 	"github.com/Drelf2018/exp/hook"
-	"github.com/sirupsen/logrus"
 )
 
 func TestReadmeDingTalk(t *testing.T) {
@@ -305,7 +314,7 @@ func TestReadmeDingTalk(t *testing.T) {
 		Keywords: []string{"部署"},
 	}
 	ding := hook.NewDingTalkHook(bot)
-	logger := hook.New(logrus.InfoLevel, ding)
+	logger := hook.New(ding)
 
 	entry := logger.WithField(hook.DingTalkKey, "deploy")
 	entry.Info("开始部署 v1.2.3")
@@ -341,7 +350,7 @@ func TestReadmeDingTalk(t *testing.T) {
 
 | 函数 | 说明 |
 | --- | --- |
-| `New(level logrus.Level, hooks ...logrus.Hook) *logrus.Logger` | 组装 logger：Out 丢弃、nested 格式、ReportCaller、Trace 级别，先挂 ConsoleHook 到 `level` |
+| `New(hooks ...logrus.Hook) *logrus.Logger` | 组装 logger：Out 丢弃、nested 格式、ReportCaller、Trace 级别，按顺序挂上 `hooks`（不自动挂 ConsoleHook） |
 | `NewDailyFileHook(layout string, levels ...logrus.Level) *DailyFileHook` | 创建按本地日期切文件的钩子，levels 为空视为全部等级 |
 | `NewDingTalkHook(bot *dingtalk.Bot, levels ...logrus.Level) *DingTalkHook` | 创建钉钉钩子，levels 为空视为全部等级 |
 | `NewLoggerCard(entry *logrus.Entry) *LoggerCard` | 按日志事件生成钉钉 actionCard |
@@ -354,7 +363,7 @@ func TestReadmeDingTalk(t *testing.T) {
 
 | 符号 | 说明 |
 | --- | --- |
-| `ConsoleHook []logrus.Level` | 控制台钩子，`Fire` 把 `entry.Bytes()` 写到 `os.Stderr` |
+| `ConsoleHook []logrus.Level` | 控制台钩子，`Fire` 把 `entry.Bytes()` 写到 `os.Stderr`；需自行添加，建议放在其他钩子之后 |
 | `DailyFileHook` | 按日切文件的钩子，导出字段只有 `Layout`；`Fire` 在日期变化时重开文件 |
 | `(*DailyFileHook) Close() error` | 关闭当前日志文件并重置内部日期；之后写入会重新打开 |
 | `DingTalkHook` | 钉钉钩子，导出字段 `Bot *dingtalk.Bot` 与 `New func(*logrus.Entry) dingtalk.Msg` |
@@ -367,8 +376,8 @@ func TestReadmeDingTalk(t *testing.T) {
 ## 注意事项
 
 - `TestReadmeDingTalk` 默认 `t.Skip`，需要真实 `Token`/`Secret`，只在手动设置环境变量时运行。
-- `New` 的 `level` 超出 0..6 会 panic（`AllLevels` 越界）。
-- ConsoleHook 固定写 `os.Stderr`，与 `logger.Out` 无关；改了 `Out` 会让日志出现两份。
+- 自己传 `hook.ConsoleHook(logrus.AllLevels[:level+1])` 时，`level` 超过 `TraceLevel`(6) 会切片越界 panic。
+- ConsoleHook 固定写 `os.Stderr`，与 `logger.Out` 无关；改了 `Out` 会让日志出现两份。没有控制台时写 stderr 会返回错误，所以它要排在其它钩子之后。
 - 钉钉开启了关键词校验时 `Bot.Keywords` 必须非空，否则卡片不会追加关键词，消息被服务端拒收。
 - 每转发一条日志就发一次 HTTP 请求，量大时留意 `Bot.Limit`（每分钟限流）和 `Bot.Timeout`，或只用 `levels` 转发高等级日志。
 - 钉钉消息是异步发送的（`go d.send`），进程退出（包括 `os.Exit` 和 `logrus.Fatal`）前没发完的消息会丢；包里没有 `Flush`，需要确定性的话自己包一层队列。

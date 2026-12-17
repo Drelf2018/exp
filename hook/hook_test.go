@@ -39,7 +39,7 @@ func TestReadmeQuickStart(t *testing.T) {
 	dir := chdirTemp(t)
 	daily := hook.NewDailyFileHook(filepath.Join("2006-01-02", "app.log"))
 	defer daily.Close()
-	logger := hook.New(logrus.InfoLevel, daily)
+	logger := hook.New(daily)
 
 	logger.Info("服务启动")
 	logger.WithField("port", 8080).Warn("端口被占用")
@@ -69,7 +69,7 @@ func TestReadmeDingTalk(t *testing.T) {
 		Keywords: []string{"部署"},
 	}
 	ding := hook.NewDingTalkHook(bot)
-	logger := hook.New(logrus.InfoLevel, ding)
+	logger := hook.New(ding)
 
 	entry := logger.WithField(hook.DingTalkKey, "deploy")
 	entry.Info("开始部署 v1.2.3")
@@ -83,11 +83,59 @@ func TestReadmeDingTalk(t *testing.T) {
 
 	ding.WithError(logger)("部署失败", errors.New("exit status 1"))
 }
+
+// TestNewDoesNotAddConsoleHook 确认 New 不自动挂 ConsoleHook：没有控制台时它写 stderr 失败
+// 会中止 logrus 同一等级的后续钩子，所以控制台输出由调用方自行决定是否添加、放在哪里。
+func TestNewDoesNotAddConsoleHook(t *testing.T) {
+	logger := hook.New()
+	for level, hooks := range logger.Hooks {
+		for _, h := range hooks {
+			if _, ok := h.(hook.ConsoleHook); ok {
+				t.Errorf("level %v: New should not add ConsoleHook", level)
+			}
+		}
+	}
+}
+
+// TestConsoleHookLast 确认 ConsoleHook 放在其他钩子之后时，即使 stderr 不可写
+// （-H=windowsgui 从资源管理器启动），文件钩子仍能收到 INFO 及以上日志。
+func TestConsoleHookLast(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "closed-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = f
+	defer func() { os.Stderr = old }()
+
+	dir := chdirTemp(t)
+	daily := hook.NewDailyFileHook(filepath.Join("2006-01-02", "app.log"))
+	defer daily.Close()
+	logger := hook.New(daily, hook.ConsoleHook(logrus.AllLevels[:logrus.InfoLevel+1]))
+	logger.Info("info-msg")
+	logger.Warn("warn-msg")
+	logger.Error("error-msg")
+
+	b, err := os.ReadFile(filepath.Join(dir, time.Now().Format("2006-01-02"), "app.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, want := range []string{"info-msg", "warn-msg", "error-msg"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("daily file missing %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestReadmeDailyLevels(t *testing.T) {
 	dir := chdirTemp(t)
 	daily := hook.NewDailyFileHook(filepath.Join("2006-01-02", "app.log"), logrus.InfoLevel, logrus.ErrorLevel)
 	defer daily.Close()
-	logger := hook.New(logrus.InfoLevel, daily)
+	logger := hook.New(daily)
 
 	logger.Debug("debug")
 	logger.Info("info")
