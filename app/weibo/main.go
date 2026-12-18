@@ -125,6 +125,10 @@ func serve(ctx context.Context, cfg *config.Options) {
 		setRunner(nil)
 		m.Close()
 	}()
+	// 启动校验 mymlog 时已经拿到博主头像，不等第一轮轮询就先换上托盘图标
+	if avatar := m.Avatar(); avatar != "" {
+		go adoptAvatar(avatar)
+	}
 	// 轮询获取微博
 	slog.Info("开始获取微博")
 	var last time.Time
@@ -140,23 +144,14 @@ func serve(ctx context.Context, cfg *config.Options) {
 			last, now = now, time.Now()
 			slog.Debug("获取微博 (+" + now.Sub(last).String() + ")")
 			var nonTop *run.Mblog
-			var avatar string
 			for _, mblog := range m.Run(ctx) {
-				if nonTop == nil && mblog.IsTop != 1 {
+				if mblog.IsTop != 1 {
 					nonTop = &mblog
-				}
-				if avatar == "" && mblog.User.AvatarHd != "" {
-					avatar = mblog.User.AvatarHd
-				}
-				if nonTop != nil && avatar != "" {
 					break
 				}
 			}
 			if nonTop != nil {
 				lastBlog = *nonTop
-			}
-			if avatar != "" {
-				adoptAvatar(avatar)
 			}
 		}
 	}

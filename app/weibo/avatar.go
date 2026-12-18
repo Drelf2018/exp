@@ -2,14 +2,11 @@
 
 package main
 
-// 托盘头像：第一次成功拉取到博文之后，用博主头像替换内置图标。
+// 托盘头像：启动时校验 Cookie 的那次 GetMymlog 已经带回了博主头像（user.avatar_hd），
+// Runner 把它存下来；Start 成功后托盘立刻用 adoptAvatar 换成头像图标，不再参与轮询。
 //
-// 托盘在轮询里调用 Runner.Run，后者把这一轮拉取到的列表直接返回；托盘从列表里取
-// mblog.User.AvatarHd，然后下载、缩到托盘够用的大小、切 50% 圆角，再交给
-// systray.ToICON 转成平台图标。
-//
-// 这里有意不缓存：头像出现与否，就是“这一轮是不是第一次成功拉取到了博文”的指示灯。重启
-// 之后图标先是内置的那枚，轮询第一次拿到列表才换成头像。
+// 下载、缩到托盘够用的大小、切 50% 圆角，再交给 systray.ToICON 转成平台图标。头像
+// 不做持久化：每次启动都重新取；下载失败只记日志，图标保持内置的那枚。
 
 import (
 	"bytes"
@@ -21,7 +18,6 @@ import (
 	"image/png"
 	"log/slog"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/Drelf2018/exp/app/weibo/run"
@@ -37,37 +33,18 @@ const (
 	avatarRound = 0.5
 )
 
-// avatarMu 保证同一时间只有一次头像下载；失败后会放开，让下一次轮询再试。
-var (
-	avatarMu   sync.Mutex
-	avatarDone bool
-	lastBlog   run.Mblog
-)
+// lastBlog 是最近一轮拉取到的第一条非置顶博文，供托盘菜单「推送最新微博」使用。
+var lastBlog run.Mblog
 
-// adoptAvatar 下载 url、切成圆角、设成托盘图标。
+// adoptAvatar 下载 url、切成圆角、设成托盘图标。只在启动成功后调用一次。
 func adoptAvatar(url string) {
-	avatarMu.Lock()
-	if avatarDone {
-		avatarMu.Unlock()
+	icon, err := avatarIcon(url)
+	if err != nil {
+		slog.Error("avatar", "url", url, "error", err)
 		return
 	}
-	// 先占住，免得每轮都下载一次；失败再放开。
-	avatarDone = true
-	avatarMu.Unlock()
-
-	// 下载要几秒，不能占着轮询的 goroutine。
-	go func() {
-		icon, err := avatarIcon(url)
-		if err != nil {
-			slog.Error("avatar", "url", url, "error", err)
-			avatarMu.Lock()
-			avatarDone = false
-			avatarMu.Unlock()
-			return
-		}
-		systray.SetIcon(icon)
-		slog.Info("avatar: 已设为托盘图标", "url", url)
-	}()
+	systray.SetIcon(icon)
+	slog.Info("avatar: 已设为托盘图标", "url", url)
 }
 
 // avatarIcon 取回头像，编成平台图标格式。

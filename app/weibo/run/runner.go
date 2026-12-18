@@ -33,6 +33,7 @@ type Runner struct {
 	jar       *dbcookiejar.Jar
 	cron      *cron.Cron
 	throttler *ErrorThrottler
+	avatar    string // 启动校验 mymlog 时取到的博主头像
 }
 
 // Start 完成所有可能失败的初始化；成功之后由调用者反复调用 Run。
@@ -68,10 +69,17 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	if len(r.jar.Cookies(session.BaseURL)) == 0 {
 		return ErrNoLogin
 	}
-	// 验证 Cookie
+	// 验证 Cookie，顺便从返回的列表里取博主头像
 	r.logger.Debug("验证 Cookie")
-	if _, err = GetMymlog(ctx, r.options.Weibo, r.jar); err != nil {
+	resp, err := GetMymlog(ctx, r.options.Weibo, r.jar)
+	if err != nil {
 		return fmt.Errorf("验证 Cookie 失败: %w", err)
+	}
+	for _, mblog := range resp.Data.List {
+		if mblog.User.AvatarHd != "" {
+			r.avatar = mblog.User.AvatarHd
+			break
+		}
 	}
 	// 初始化浏览器，留给 Cookie 保活截图用
 	if err = r.launchBrowser(); err != nil {
@@ -82,6 +90,11 @@ func (r *Runner) start(ctx context.Context) (err error) {
 		return err
 	}
 	return nil
+}
+
+// Avatar 返回启动校验 mymlog 时取到的博主头像地址；没有则为空。
+func (r *Runner) Avatar() string {
+	return r.avatar
 }
 
 // launchBrowser 安装并启动 Playwright，再拉一个 Chromium。
