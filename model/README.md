@@ -144,7 +144,7 @@ func TestReadmeOpen(t *testing.T) {
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `UID` | `string` | 作者标识符，索引 `idx_blogs`（随 `Post` 落到 `blogs` 表） |
-| `Name` / `Desc` / `Avatar` / `Banner` | `string` | 昵称 / 简介 / 头像 / 头图 |
+| `Name` / `Description` / `Avatar` / `Banner` | `string` | 昵称 / 简介 / 头像 / 头图 |
 | `Follower` / `Following` | `string` | 粉丝数 / 关注数（源码即为字符串） |
 
 ### Post

@@ -31,13 +31,13 @@ const (
 
 // Author 是作者模型，获取博文时的作者信息快照。
 type Author struct {
-	UID       string `json:"uid" gorm:"index:idx_blogs"` // 作者标识符
-	Name      string `json:"name"`                       // 作者昵称
-	Desc      string `json:"desc"`                       // 个人简介
-	Avatar    string `json:"avatar"`                     // 头像链接
-	Banner    string `json:"banner"`                     // 头图链接
-	Follower  string `json:"follower"`                   // 粉丝数量
-	Following string `json:"following"`                  // 关注数量
+	UID         string `json:"uid" gorm:"index:idx_blogs"` // 作者标识符
+	Name        string `json:"name"`                       // 作者昵称
+	Avatar      string `json:"avatar"`                     // 头像链接
+	Banner      string `json:"banner"`                     // 头图链接
+	Follower    string `json:"follower"`                   // 粉丝数量
+	Following   string `json:"following"`                  // 关注数量
+	Description string `json:"description"`                // 个人简介
 }
 
 // Post 是单条博文模型，其中博文标识符、发布网站、类型和编辑版本是必须的。
@@ -59,13 +59,13 @@ type Post struct {
 
 // Blog 博文模型，包含单条博文的信息和它的点赞、转发或评论的博文，以及它的评论。
 type Blog struct {
+	ID      uint64    `json:"id" gorm:"primaryKey;autoIncrement"` // 数据库内标识符
+	Created time.Time `json:"created" gorm:"autoCreateTime"`      // 记录创建时间
 	Post
-	ID       uint64    `json:"id" gorm:"primaryKey;autoIncrement"` // 数据库内标识符
-	Created  time.Time `json:"created" gorm:"autoCreateTime"`      // 记录创建时间
-	Reply    *Blog     `json:"reply"`                              // 本博文关联的博文，例如被点赞、被转发或被评论的博文
-	ReplyID  *uint64   `json:"-"`                                  // 关联博文的外键
-	Comments []*Blog   `json:"comments"`                           // 本文的所有评论，包含多级评论
-	BlogID   *uint64   `json:"-"`                                  // 评论所属的源博文的外键
+	Reply    *Blog   `json:"reply"`    // 本博文关联的博文，例如被点赞、被转发或被评论的博文
+	ReplyID  *uint64 `json:"-"`        // 关联博文的外键
+	Comments []*Blog `json:"comments"` // 本文的所有评论，包含多级评论
+	BlogID   *uint64 `json:"-"`        // 评论所属的源博文的外键
 }
 
 // Match 用标识符、发布网站、类型和编辑版本匹配博文。
@@ -107,4 +107,30 @@ func (b Blog) String() string {
 		return text + "//" + b.Reply.String()
 	}
 	return text
+}
+
+// Chain 沿 ReplyID 逐级查库，直到没有下一条、记录缺失或遇到环。
+func (b Blog) Chain(db *gorm.DB) (*Blog, error) {
+	cur := &b
+	seen := map[uint64]bool{b.ID: true}
+
+	for cur.ReplyID != nil {
+		id := *cur.ReplyID
+		if id == 0 || seen[id] {
+			break
+		}
+		seen[id] = true
+
+		var next Blog
+		err := db.Where("id = ?", id).Limit(1).Find(&next).Error
+		if err != nil {
+			return nil, err
+		}
+		if next.ID == 0 {
+			break
+		}
+		cur.Reply = &next
+		cur = &next
+	}
+	return &b, nil
 }
