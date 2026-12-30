@@ -35,16 +35,18 @@ func storageState(jar http.CookieJar, u *url.URL) *playwright.OptionalStorageSta
 		oc := playwright.OptionalCookie{
 			Name:     c.Name,
 			Value:    c.Value,
-			Path:     new(path),
 			Expires:  new(expires),
 			HttpOnly: new(c.HttpOnly),
 			Secure:   new(c.Secure),
 		}
-		// host-only 的 Cookie 在 http.Cookie 里 Domain 是空串，需要用主页 URL 把范围限定住
+		// Playwright 要求 url 与 domain+path 二选一：两者同时给会报
+		// "Cookie should have either url or path"。dbcookiejar.Cookies() 不保留
+		// domain/path（Domain 为空），所以这里统一走 URL 分支、不再设 Path。
 		if c.Domain == "" {
 			oc.URL = new(homepage)
 		} else {
 			oc.Domain = new(c.Domain)
+			oc.Path = new(path)
 		}
 		if ss := playwrightSameSite(c.SameSite); ss != nil {
 			oc.SameSite = ss
