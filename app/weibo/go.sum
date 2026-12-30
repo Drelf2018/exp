@@ -8,6 +8,12 @@ github.com/Drelf2018/exp/hook v0.0.0-20261217122128-12ba14059673 h1:fXUN/95YQ5d4
 github.com/Drelf2018/exp/hook v0.0.0-20261217122128-12ba14059673/go.mod h1:/SoOUpaeLKFwACUMGdQTNHEd28jJJOqt5XD8dZNwls8=
 github.com/Drelf2018/exp/model v0.0.0-20261203093503-c26fcd15c8b8 h1:LCJR56WACw5GpvZW1eh2RC+dAcB9Dhd/AUL198IHxbU=
 github.com/Drelf2018/exp/model v0.0.0-20261203093503-c26fcd15c8b8/go.mod h1:1oIC1Y2Xmsu1PVUlp/joJVBRpQ/b4X0X3oWM0TSg6is=
+github.com/Drelf2018/exp/model v0.0.0-20261222051853-5fecc25fdf80 h1:rCULabFFI3/M2rMUxO+/ktogZSzR+BUymZNdm4zSo98=
+github.com/Drelf2018/exp/model v0.0.0-20261222051853-5fecc25fdf80/go.mod h1:1oIC1Y2Xmsu1PVUlp/joJVBRpQ/b4X0X3oWM0TSg6is=
+github.com/Drelf2018/exp/model v0.0.0-20261229030442-16f3cf436d6c h1:M3FW/WTfpzNHe2mfE2euO7hq3huF8TMCp1dj1AMbOmQ=
+github.com/Drelf2018/exp/model v0.0.0-20261229030442-16f3cf436d6c/go.mod h1:1oIC1Y2Xmsu1PVUlp/joJVBRpQ/b4X0X3oWM0TSg6is=
+github.com/Drelf2018/exp/model v0.0.0-20261230023050-7e5c8487bfc4 h1:ioqzdur9KOhw0F2EmupoSmWmMAr6hSu3Yqnci90ZvrA=
+github.com/Drelf2018/exp/model v0.0.0-20261230023050-7e5c8487bfc4/go.mod h1:1oIC1Y2Xmsu1PVUlp/joJVBRpQ/b4X0X3oWM0TSg6is=
 github.com/Drelf2018/exp/qiniu v0.0.0-20261107155625-10e16a86fa7b h1:sltixtTBxO9PdGnZp49ZSdHeaEuSvXlxTRUNtHORbRo=
 github.com/Drelf2018/exp/qiniu v0.0.0-20261107155625-10e16a86fa7b/go.mod h1:RxXSTfrGgBDUp/a65XWCZXg5mjmV2aIEh1W0ssOfHco=
 github.com/Drelf2018/oksvg v0.0.0-20260917131324-fa2a7deddc23 h1:XP4+b1JVpSidH1Ygaxxe+KyBpcGnQ4t13aGDOuuIQIk=

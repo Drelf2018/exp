@@ -1,20 +1,20 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/Drelf2018/exp/app/weibo/config"
-	"github.com/Drelf2018/exp/dbcookiejar"
 	"github.com/Drelf2018/exp/hook"
 	"github.com/Drelf2018/exp/model"
 	"github.com/Drelf2018/req/cookie"
 	"github.com/playwright-community/playwright-go"
 	"github.com/sirupsen/logrus"
-	"gorm.io/gorm"
 
 	cron "github.com/netresearch/go-cron"
 	sloglogrus "github.com/samber/slog-logrus/v2"
@@ -25,12 +25,9 @@ import (
 // Start 负责所有可能失败的初始化；成功后由调用者反复调用 Run，每次拉取一轮，
 // 退出时调用 Close 收尾。数据库、浏览器、Cookie jar 都挂在这里，不再有包级全局状态。
 type Runner struct {
-	options   *config.Options
-	logger    *logrus.Logger
+	CommentFetcher
 	browser   playwright.Browser
 	pw        *playwright.Playwright
-	db        *gorm.DB
-	jar       *dbcookiejar.Jar
 	cron      *cron.Cron
 	throttler *ErrorThrottler
 	avatar    string // 启动校验 mymlog 时取到的博主头像
@@ -39,12 +36,15 @@ type Runner struct {
 // Start 完成所有可能失败的初始化；成功之后由调用者反复调用 Run。
 func Start(ctx context.Context, options *config.Options) (*Runner, error) {
 	// 初始化日志
+	hooks := []logrus.Hook{hook.NewDailyFileHook(options.Logger)}
+	if options.DingTalk != nil {
+		hooks = append(hooks, hook.NewDingTalkHook(options.DingTalk, logrus.ErrorLevel))
+	}
 	r := &Runner{
-		options: options,
-		logger: hook.New(
-			hook.NewDailyFileHook(options.Logger),
-			hook.NewDingTalkHook(options.DingTalk, logrus.ErrorLevel),
-		),
+		CommentFetcher: CommentFetcher{
+			options: options,
+			logger:  hook.New(hooks...),
+		},
 		throttler: &ErrorThrottler{Threshold: 2, Window: 30 * time.Second, Cooldown: 10 * time.Minute},
 	}
 	// 启动失败时把已经拿到的资源收掉；成功时它们留给 Run 一直使用。
@@ -71,7 +71,7 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	}
 	// 验证 Cookie，顺便从返回的列表里取博主头像
 	r.logger.Debug("验证 Cookie")
-	resp, err := GetMymlog(ctx, r.options.Weibo, r.jar)
+	resp, err := GetMymlog(ctx, r.jar, r.options.Weibo)
 	if err != nil {
 		return fmt.Errorf("验证 Cookie 失败: %w", err)
 	}
@@ -81,6 +81,8 @@ func (r *Runner) start(ctx context.Context) (err error) {
 			break
 		}
 	}
+	// 用这次 mymlog 的前五条初始化评论刷新轮转
+	r.initCommentTargets(resp.Data.List)
 	// 初始化浏览器，留给 Cookie 保活截图用
 	if err = r.launchBrowser(); err != nil {
 		return err
@@ -152,62 +154,95 @@ func (r *Runner) scheduleJobs() error {
 	return nil
 }
 
-// PushDingTalk 将微博推送至钉钉，优先发送卡片消息，如果失败则退避为发送链接
-func (r *Runner) PushDingTalk(ctx context.Context, blog *model.Blog) {
-	err := SendActionCard(ctx, r.options.DingTalk, blog)
+// screenshot 访问主页，把刷新后的 Cookie 写回 jar，然后截图。
+func (r *Runner) screenshot(ctx context.Context, jar http.CookieJar) ([]byte, error) {
+	r.logger.Debug("用数据库里的 Cookie 创建浏览器上下文")
+	browserContext, err := r.browser.NewContext(playwright.BrowserNewContextOptions{
+		StorageState: storageState(jar, session.BaseURL),
+	})
 	if err != nil {
-		r.logger.WithError(err).Error("发送卡片失败")
-		err = SendLink(ctx, r.options.DingTalk, blog)
-		if err != nil {
-			r.logger.WithError(err).Error("发送链接失败")
-		}
+		return nil, fmt.Errorf("创建浏览器上下文失败: %w", err)
 	}
-}
-
-// PushWorkflow 将微博推送至工作流，会记录每个请求的响应
-func (r *Runner) PushWorkflow(ctx context.Context, blog *model.Blog) {
-	w, err := Push(ctx, r.options.Workflow, blog)
+	defer browserContext.Close()
+	// 新建页面
+	r.logger.Debug("新建页面")
+	page, err := browserContext.NewPage()
 	if err != nil {
-		r.logger.WithError(err).Error("推送微博失败")
-		return
+		return nil, fmt.Errorf("新建页面失败: %w", err)
 	}
-	logged := false
-	for id, job := range w.Jobs {
-		for _, step := range job.Steps {
-			if text, err := step.Text(); err == nil && text != "" {
-				r.logger.WithFields(logrus.Fields{"id": id, "name": job.Name, "response": text}).Info("推送微博成功")
-				logged = true
+	defer page.Close()
+	// 访问微博主页实现 Cookie 刷新
+	r.logger.Debug("访问微博主页")
+	_, err = page.Goto(session.BaseURL.String())
+	if err != nil {
+		return nil, fmt.Errorf("访问微博主页失败: %w", err)
+	}
+	// 轮询等待页面加载后获取 Cookie
+	r.logger.Debug("轮询等待页面加载")
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("获取 Cookie 超时: %w", ctx.Err())
+		case <-ticker.C:
+			r.logger.Debug("开始获取 Cookie")
+			pwCookies, err := browserContext.Cookies(session.BaseURL.String())
+			if err != nil {
+				return nil, fmt.Errorf("获取 Cookie 失败: %w", err)
 			}
+			var hasToken bool
+			for _, c := range pwCookies {
+				if c.Name == "XSRF-TOKEN" {
+					hasToken = true
+					break
+				}
+			}
+			// 缺少 XSRF-TOKEN：页面还没把登录态写全，下一轮再看
+			if !hasToken {
+				r.logger.Debug("缺少 XSRF-TOKEN")
+				continue
+			}
+			// 刷新后的 Cookie 写回数据库
+			jar.SetCookies(session.BaseURL, httpCookies(pwCookies))
+			r.logger.Debug("主页截图")
+			b, err := page.Screenshot()
+			if err != nil {
+				return nil, fmt.Errorf("主页截图失败: %w", err)
+			}
+			return b, nil
 		}
-	}
-	if !logged {
-		r.logger.Info("推送微博成功")
 	}
 }
 
-// Push 发送卡片（失败降级为链接），再按工作流推送博文。
+// Refresh 实现 cookie.Refresher：访问主页刷新 Cookie，并把截图上传到七牛。
 //
-// blog 指向 Run 在启动 goroutine 之前拷贝好的快照，这里可以放心读，不会和后续
-// db.Create 对原博文的改写互相干扰。点赞博文会被换成带本博主信息的 wrapper，原博文挂到
-// wrapper.Reply 上，所以这里的根节点（参数 blog）允许被重新指向。
-func (r *Runner) Push(ctx context.Context, blog *model.Blog) {
-	// 微博对于用户点赞的微博，会把原微博直接返回，不带有本博主的信息，
-	// 这会导致读者理解成其他博主的动态，所以我们需要获取本博主信息，将点赞包装一层
-	if blog.Type == "like" {
-		wrapper := &model.Blog{
-			UID:       strconv.Itoa(r.options.Weibo),
-			URL:       blog.URL,
-			Time:      blog.Time,
-			Plaintext: blog.Title,
-			Extra:     map[string]any{},
-		}
-		// 完善本博主信息，并且将其点赞的微博作为回复包装一层
-		SetProfileInfo(ctx, wrapper, r.jar)
-		wrapper.Reply, blog = blog, wrapper
+// 错误原样交给 KeepaliveCookieJar：它会在 Run 里 panic，由 go-cron 收回。
+func (r *Runner) Refresh(ctx context.Context, jar http.CookieJar) error {
+	img, err := r.screenshot(ctx, jar)
+	if err != nil {
+		return err
 	}
-	r.PushDingTalk(ctx, blog)
-	r.PushWorkflow(ctx, blog)
+	if r.options.Qiniu == nil {
+		r.logger.Debug("未配置七牛，跳过截屏上传")
+		return nil
+	}
+	objectName := time.Now().Format("weibo/2006_01_02_15_04_05.jpg")
+	err = r.options.Qiniu.Upload(ctx, bytes.NewReader(img), objectName)
+	if err != nil {
+		return fmt.Errorf("截屏上传失败: %w", err)
+	}
+	r.logger.Debugf("微博刷新成功 (https://yun.nana7mi.link/%s)", objectName)
+	err = r.options.Qiniu.DeleteAfterDays(ctx, objectName, 3)
+	if err != nil {
+		return fmt.Errorf("定时删除失败: %w", err)
+	}
+	return nil
 }
+
+var _ cookie.Refresher = (*Runner)(nil)
 
 // SetLogin 把登录拿到的 Cookie 写进监控正在用的 jar
 func (r *Runner) SetLogin(pcs []playwright.Cookie) error {
@@ -218,19 +253,47 @@ func (r *Runner) SetLogin(pcs []playwright.Cookie) error {
 	return nil
 }
 
+// transferAssets 把博文及 Reply 链里的资源链接转存到七牛，不改变博客里的原链接。
+// 单个资源失败只记日志，不影响这条博文通知。
+func (r *Runner) transferAssets(ctx context.Context, blog *model.Blog) {
+	if r.options.Qiniu == nil {
+		return
+	}
+	for cur := blog; cur != nil; cur = cur.Reply {
+		for _, asset := range cur.Assets {
+			if asset == "" {
+				continue
+			}
+			if _, err := r.options.Qiniu.FetchURL(ctx, asset, ""); err != nil {
+				r.logger.WithError(err).Error("转存资源失败", "url", asset)
+				continue
+			}
+			r.logger.Debug("资源已转存", "url", asset)
+		}
+	}
+}
+
 // Run 运行一次
 func (r *Runner) Run(ctx context.Context) []Mblog {
-	resp, err := GetMymlog(ctx, r.options.Weibo, r.jar)
+	r.logger.Debug("获取微博")
+	resp, err := GetMymlog(ctx, r.jar, r.options.Weibo)
 	if err != nil {
 		if r.throttler.Record() {
 			r.logger.WithError(err).Error("获取微博失败")
 		}
 		return nil
 	}
-	for _, mblog := range resp.Data.List {
-		blog := mblog.ToBlog()
+	lastIdx := -1
+	for i := range resp.Data.List {
+		if resp.Data.List[i].IsTop != 1 {
+			lastIdx = i
+			break
+		}
+	}
+	for i := range resp.Data.List {
 		// 当前博文未保存则写入数据库，会比较编辑次数是否有差异，如果有差异会重新写入
-		result := r.db.Scopes(blog.Match).Limit(1).Find(&model.Blog{})
+		mblog := &resp.Data.List[i]
+		result := r.db.Scopes(mblog.Match).Limit(1).Find(&model.Blog{})
 		if result.Error != nil {
 			r.logger.WithError(result.Error).Error("查询微博失败")
 			continue
@@ -239,20 +302,33 @@ func (r *Runner) Run(ctx context.Context) []Mblog {
 		if result.RowsAffected != 0 {
 			continue
 		}
-		// 完善博主信息
-		SetProfileInfo(ctx, blog, r.jar)
-		// 把资源转存到七牛，不改变原链接。先快照链接，避免和 db.Create 的 BeforeCreate 竞争。
-		go r.transferAssets(ctx, collectAssets(blog))
-		// 通过钉钉和链接推送微博；先拷贝一份快照，避免与后面的 db.Create 并发改写 blog
-		copyBlog := *blog
-		go r.Push(ctx, &copyBlog)
-		// 写入数据库
+		blog := mblog.ToBlog(ctx, r.jar, strconv.Itoa(r.options.Weibo))
 		r.logger.Info(blog)
-		err := r.db.Create(blog).Error
-		if err != nil {
+		// 先入库。只有保存成功才转存资源、推送，并更新托盘菜单的「最新微博」。
+		if err := r.db.Create(blog).Error; err != nil {
 			r.logger.WithError(err).Error("保存微博失败")
+			continue
 		}
+		// Create 后 Reply 被清空，只留下 ReplyID。保存成功后按 ReplyID 从数据库取回整条链。
+		chain, chainErr := blog.Chain(r.db)
+		if chainErr != nil {
+			// 链可能只查到一半，但博文本体还在，继续用已取到的部分。
+			r.logger.WithError(chainErr).Error("查询关联博文失败")
+		}
+		blog = chain
+		if i == lastIdx {
+			r.setLastBlog(blog)
+		}
+		// 把资源转存到七牛，不改变原链接。
+		go r.transferAssets(ctx, blog)
+		// 通过钉钉和链接推送微博
+		go r.PushDingTalk(ctx, blog)
+		go r.PushWorkflow(ctx, blog)
 	}
+	// 评论刷新池只跟踪 mymlog 前五条。空列表不动，保留上一次的跟踪
+	r.updateCommentTargets(resp.Data.List)
+	// 最近一轮的非置顶博文由 Runner 自己维护。本轮新博文已在上面的 ToBlog 中建好并缓存
+	r.updateLastBlog(ctx, resp.Data.List)
 	return resp.Data.List
 }
 

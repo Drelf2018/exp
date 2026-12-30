@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/Drelf2018/exp/app/weibo/run"
 	"github.com/Drelf2018/systray"
 	xdraw "golang.org/x/image/draw"
 )
@@ -32,9 +31,6 @@ const (
 	// avatarRound 是四个角的半径，占边长的比例：50%，正方形正好切成一个圆。
 	avatarRound = 0.5
 )
-
-// lastBlog 是最近一轮拉取到的第一条非置顶博文，供托盘菜单「推送最新微博」使用。
-var lastBlog run.Mblog
 
 // adoptAvatar 下载 url、切成圆角、设成托盘图标。只在启动成功后调用一次。
 func adoptAvatar(url string) {

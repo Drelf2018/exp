@@ -131,27 +131,22 @@ func serve(ctx context.Context, cfg *config.Options) {
 	}
 	// 轮询获取微博
 	slog.Info("开始获取微博")
-	var last time.Time
-	now := time.Now()
 	timer := req.NewDelayTicker(req.RandomDelayer{7 * time.Second, 10 * time.Second})
 	defer timer.Stop()
+	ticks := 0
 	for {
 		select {
 		case <-ctx.Done():
 			slog.Info("run: context 已取消")
 			return
 		case <-timer.C:
-			last, now = now, time.Now()
-			slog.Debug("获取微博 (+" + now.Sub(last).String() + ")")
-			var nonTop *run.Mblog
-			for _, mblog := range m.Run(ctx) {
-				if mblog.IsTop != 1 {
-					nonTop = &mblog
-					break
-				}
-			}
-			if nonTop != nil {
-				lastBlog = *nonTop
+			m.Run(ctx)
+			// 每两轮（约 14–20 秒）刷一次评论。微博拉取失败也照常轮转。
+			// 用 goroutine 不拖慢 mymlog 的节拍。上一轮没结束由 CommentFetcher 的 TryLock 跳过。
+			// 退出时不等待正在跑的评论轮，关闭数据库后它可能报几条错，属于预期噪声。
+			ticks++
+			if ticks%2 == 0 {
+				go m.RefreshComments(ctx)
 			}
 		}
 	}
