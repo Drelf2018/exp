@@ -70,6 +70,17 @@ func TestReadmeQuickStart(t *testing.T) {
 	if comment.ReplyID == nil || *comment.ReplyID != blog.ID {
 		t.Fatalf("ReplyID = %v, want %d", comment.ReplyID, blog.ID)
 	}
+	// AfterCreate 清空 Reply，只留下 ReplyID，需要回复链时再用 Chain 查回
+	if comment.Reply != nil {
+		t.Fatal("AfterCreate 后 Reply 应为 nil")
+	}
+	chain, err := comment.Chain(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chain.Reply == nil || chain.Reply.ID != blog.ID {
+		t.Fatalf("Chain 没有接回被回复的博文: %+v", chain)
+	}
 
 	var got model.Blog
 	if err := db.Preload("Comments").First(&got, blog.ID).Error; err != nil {
@@ -144,7 +155,7 @@ func TestReadmeOpen(t *testing.T) {
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `UID` | `string` | 作者标识符，索引 `idx_blogs`（随 `Post` 落到 `blogs` 表） |
-| `Name` / `Description` / `Avatar` / `Banner` | `string` | 昵称 / 简介 / 头像 / 头图 |
+| `Name` / `Avatar` / `Banner` / `Description` | `string` | 昵称 / 头像 / 头图 / 简介 |
 | `Follower` / `Following` | `string` | 粉丝数 / 关注数（源码即为字符串） |
 
 ### Post
@@ -177,7 +188,7 @@ func TestReadmeOpen(t *testing.T) {
 | --- | --- | --- |
 | `ID` | `uint64` | 主键，自增 |
 | `Created` | `time.Time` | 入库时间，`autoCreateTime` |
-| `Reply` / `ReplyID` | `*Blog` / `*uint64` | 本博文关联的博文（被回复、被转发或被点赞的博文）及其主键 |
+| `Reply` / `ReplyID` | `*Blog` / `*uint64` | 本博文关联的博文（被回复、被转发或被点赞的博文）及其主键。创建后 `Reply` 被清空，只留 `ReplyID` |
 | `Comments` / `BlogID` | `[]*Blog` / `*uint64` | 本文的所有评论（含多级评论）及评论所属的源博文的主键 |
 
 `Reply` 表示「本文关联的博文」：评论时是被回复的博文或评论（一级评论指向根博文，子评论指向父评论），转发时是被转发的原帖（`Type = TypeRepost`），点赞等包装场景也可以指向原博文。评论通过 `BlogID` 挂在根博文下：`BlogID = &blog.ID` 后，`Preload("Comments")` 能一次取回这篇博文下平铺的全部评论（多级评论通过 `ReplyID` 指向父评论）。
@@ -234,6 +245,8 @@ func TestReadmeMatch(t *testing.T) {
 }
 ```
 
+## 方法
+
 ### Blog.BeforeCreate
 
 插入前做两件事：
@@ -242,6 +255,30 @@ func TestReadmeMatch(t *testing.T) {
 2. 若 `Reply != nil`，用 `Reply.Match` 查关联博文是否已入库：查到则把 `ReplyID` 指向它并清空 `Reply`；查不到则保留 `Reply`，交给 GORM 作为嵌套关联插入。
 
 `BeforeCreate` 不生成 `Plaintext`，也不清空 `Comments`。`Plaintext` 需要调用方在 `Create` 前自行填写。
+
+### Blog.AfterCreate
+
+嵌套关联保存完成后，`AfterCreate` 会把当前 `Blog` 的 `Reply` 清空，只保留 `ReplyID`。因此不论被关联的博文是原本已存在，还是由 GORM 随本次 `Create` 一起插入，`db.Create` 返回后调用方手里的 `Reply` 都是 `nil`。嵌套的博文本身仍会正常入库。需要完整的回复／转发链时，用 `Chain` 按外键重新取回。
+
+### Blog.Chain
+
+`Chain` 从当前 `Blog` 的副本出发，沿 `ReplyID` 逐级查库，把找到的每一级挂到 `Reply` 上并返回链头。它不修改调用方持有的原对象，也不会加载 `Comments`。
+
+- 下一级记录不存在（`ID == 0`）或 `ReplyID == 0` 时停止，返回已找到的前缀，错误为 `nil`。
+- 遇到已访问过的 ID 时停止，避免环。
+- 中途查库出错时，返回已找到的前缀和该错误。调用方要先看 `err`，不能把部分链当完整链。
+
+```go
+chain, err := blog.Chain(db)
+if err != nil {
+	// chain 仍可能带有出错前已找到的前缀
+}
+for cur := chain; cur != nil; cur = cur.Reply {
+	// 从 blog 到被回复／被转发的原帖
+}
+```
+
+`Preload("Reply")` 只加载 GORM 配置的那一层。`Chain` 只沿 `ReplyID` 查完一条链，多层回复／转发链用 `Chain` 即可，不需要为每一层写 `Preload("Reply.Reply...")`。
 
 ### Blog.String
 
@@ -263,7 +300,7 @@ func TestReadmeBlogString(t *testing.T) {
 }
 ```
 
-复用已有博文后 `Reply` 字段会被清空，从库里读回时需 `Preload("Reply")` 才会带 `//` 部分。
+`db.Create` 返回后 `Reply` 已被清空（见 `BeforeCreate` / `AfterCreate`）。要从数据库重建完整链用 `Chain`。`String` 只读内存里的 `Reply`，不会自己查库。`Preload("Reply")` 只加载一层，多层链用 `Chain` 更方便。
 
 ## 序列化器
 
@@ -353,7 +390,9 @@ func TestReadmeSerializers(t *testing.T) {
 | `type Blog struct` | 博文 / 评论模型 |
 | `func (b *Blog) Match(tx *gorm.DB) *gorm.DB` | 按 mid/site/type/version 匹配 |
 | `func (b *Blog) BeforeCreate(tx *gorm.DB) error` | 重置 ID/Created、处理 Reply |
+| `func (b *Blog) AfterCreate(tx *gorm.DB) error` | 嵌套关联保存完成后清空 Reply，只留 ReplyID |
 | `func (b Blog) String() string` | 生成 `@昵称:正文` 或关联链字符串 |
+| `func (b Blog) Chain(db *gorm.DB) (*Blog, error)` | 沿 ReplyID 逐级查库重建 Reply 链，出错时返回已找到的前缀和错误 |
 
 ### 序列化器
 
@@ -368,6 +407,7 @@ func TestReadmeSerializers(t *testing.T) {
 ## 注意事项
 
 1. **`BeforeCreate` 会重置主键**：`Blog` 会把 `ID` 置 0、`Created` 置零，所以 `Create` 永远是新增。`Plaintext` 不会自动生成，`Create` / `Save` 前要自己填。
-2. **`Reply` 复用已存的博文后会被清空**：`BeforeCreate` 查到 `Reply` 对应的博文时，只设 `ReplyID` 并把 `Reply` 置 nil，所以从库里读回要 `Preload("Reply")`；查不到时 `Reply` 会随本次 `Create` 一起嵌套插入。
+2. **`Create` 后 `Reply` 总是 nil**：关联博文已存在时，`BeforeCreate` 只保留 `ReplyID`。不存在时由 GORM 嵌套插入，再由 `AfterCreate` 清空 `Reply`。要重建回复／转发链用 `Chain(db)`，或按需 `Preload("Reply")`。
 3. **`Match` 的键包含 `Type` 和 `Version`**：`Type` 或编辑版本 `Version` 不同的博文会被当成另一条记录，不会命中已有行。
 4. **评论要自己挂 `BlogID`**：`BlogID` 指向根博文，`Comments` 靠它做 has-many；`ReplyID` 只表示直接回复／关联对象。用 `Preload("Comments")` 读回全部评论（含多级）。
+5. **`Chain` 出错时仍会返回链**：返回值是错误发生前已经找到的前缀，不是完整链。`err != nil` 时要先处理错误。

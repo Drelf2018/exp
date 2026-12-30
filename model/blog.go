@@ -94,6 +94,13 @@ func (b *Blog) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
+// AfterCreate 在嵌套关联保存完成后清空当前 Blog 的 Reply，只保留 ReplyID。
+// 需要完整链时用 Chain 按 ReplyID 从数据库重建。
+func (b *Blog) AfterCreate(*gorm.DB) error {
+	b.Reply = nil
+	return nil
+}
+
 // String 将博文按照关联链转写成形如 @<name>:<text>[//@<name>:<text>...] 的字符串。
 func (b Blog) String() string {
 	text := "@" + b.Name + ":"
@@ -109,7 +116,8 @@ func (b Blog) String() string {
 	return text
 }
 
-// Chain 沿 ReplyID 逐级查库，直到没有下一条、记录缺失或遇到环。
+// Chain 沿 ReplyID 逐级查库重建 Reply 链，值接收器不会修改调用方持有的 Blog。
+// 下一条不存在或遇到环时停止。查库出错时返回已经找到的前缀和错误。
 func (b Blog) Chain(db *gorm.DB) (*Blog, error) {
 	cur := &b
 	seen := map[uint64]bool{b.ID: true}
@@ -124,7 +132,7 @@ func (b Blog) Chain(db *gorm.DB) (*Blog, error) {
 		var next Blog
 		err := db.Where("id = ?", id).Limit(1).Find(&next).Error
 		if err != nil {
-			return nil, err
+			return &b, err
 		}
 		if next.ID == 0 {
 			break
