@@ -53,6 +53,22 @@ func SendLink(ctx context.Context, bot *dingtalk.Bot, blog *model.Blog) error {
 	return bot.SendLinkWithContext(ctx, blog.Name, blog.Plaintext, blog.URL, blog.Avatar)
 }
 
+func shortString(blog *model.Blog) string {
+	text := "@" + blog.Name + ":"
+	if short, ok := blog.Extra["short"]; ok {
+		text += short.(map[string]any)["plaintext"].(string)
+	} else if blog.Plaintext != "" {
+		text += blog.Plaintext
+	} else {
+		text += blog.Content
+	}
+	text = strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))
+	if blog.Reply != nil {
+		return text + "//" + shortString(blog.Reply)
+	}
+	return text
+}
+
 // SendActionCard 发送卡片通知
 func SendActionCard(ctx context.Context, bot *dingtalk.Bot, blog *model.Blog) error {
 	var b strings.Builder
@@ -60,6 +76,7 @@ func SendActionCard(ctx context.Context, bot *dingtalk.Bot, blog *model.Blog) er
 	if err != nil {
 		return err
 	}
+	title := shortString(blog)
 	// 重试三次，如果一直系统繁忙则切换发送方式
 	msgUUID := dingtalk.UUID(uuid.NewString())
 	for i := range 3 {
@@ -67,7 +84,7 @@ func SendActionCard(ctx context.Context, bot *dingtalk.Bot, blog *model.Blog) er
 			time.Sleep((1 << i) * time.Second)
 		}
 		// 发送成功，直接返回
-		err = bot.SendActionCard(" "+blog.String(), b.String(), "阅读全文", blog.URL, msgUUID)
+		err = bot.SendActionCard(title, b.String(), "阅读全文", blog.URL, msgUUID)
 		if err == nil {
 			return nil
 		}
