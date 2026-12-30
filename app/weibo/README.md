@@ -32,6 +32,9 @@
 - **打开 ▸**：配置文件（`--config` 指定的文件）、日志文件、数据目录、程序目录，都用默认程序或资源管理器打开。
 - **重启**：先把接替的那一份起起来，成功之后这一份才走开，命令行整条转交。
 
+`isLongText` 的长文：mymlog 的 `text` / `text_raw` 只是摘要（带「...展开」），新博文入库 / 推送前会调
+`/ajax/statuses/longtext` 的 `longTextContent` / `longTextContent_raw` 补全。转发的原帖若也是长文会递归补全。
+
 推送微博由 `req/template` 的工作流完成：配置项 `workflow` 指向工作流文件（相对路径按数据
 目录解析），默认 `workflow.yml`；没有配置这个键时使用默认值。程序启动时若文件不存在，会把
 内置的默认工作流写到数据目录；每次推送都会重新读取文件，改完不用重启。默认工作流把博文放进
@@ -45,8 +48,9 @@
 都重新过一遍 Cookie 校验、重新取一次；下载失败只记日志，图标保持内置的那枚。
 
 托盘先调用 `run.Start(ctx, cfg)` 完成初始化，然后在 `req.NewDelayTicker(...)` 的节奏里反复
-调用 `Runner.Run(ctx)`；每轮返回的列表用来更新 `lastBlog`（手动推送最新微博）和菜单。监控
-线程退出时调用 `Runner.Close`：停调度、把待写 Cookie 落库、关浏览器。
+调用 `Runner.Run(ctx)`。`Runner` 自己维护最近一轮 `mymlog` 的第一条非置顶博文（`LastBlog()`）。
+菜单「推送最新微博」直接取 `LastBlog()` 并走工作流。监控线程退出时调用 `Runner.Close`：停调度、
+把待写 Cookie 落库、关浏览器。
 
 ### Cookie 落库与保活
 
@@ -60,10 +64,49 @@
 
 ### 资源转存
 
-新博文入库前，会把 `Assets`（包括被回复博文）里的远程链接用
+新博文保存成功后，会把 `Assets`（包括被回复博文）里的远程链接用
 `qiniu.Bucket.FetchURL` 转存到七牛，但**不改变原链接**，数据库和通知里仍然使用原始地址。
-转存是异步的，单个资源失败只记日志，不影响这条博文继续入库和通知。资源不设置过期删除；
+保存失败时不会转存也不会推送。`db.Create` 的 `BeforeCreate` 会避免重复保存已有 Reply，`AfterCreate`
+则在新 Reply 嵌套保存后统一清空 `Reply`：Create 成功后只保留 `ReplyID`。随后用 `Blog.Chain(db)` 按
+`ReplyID` 从数据库取回整条 Reply 链，再转存资源、推送。`Chain` 中途查库失败会带着已取到的部分链和 error 返回。
+转存是异步的，单个资源失败只记日志，不影响这条博文通知。资源不设置过期删除，
 3 天过期只用于 Cookie 保活截图。
+
+### 评论
+
+评论通过 `https://weibo.com/ajax/statuses/buildComments` 获取，写进同一张 `blogs` 表
+（`Type = "comment"`，`BlogID` 指向所属博文，`Reply` 指向被回复的博文或评论）。
+
+`Runner` 在内存里跟踪 `mymlog` 里博主自己发的前五条可评论微博（`TypeBlog` / `TypeRepost`，跳过 `TypeLike`）的评论刷新时间：
+
+- 启动校验 Cookie 那次 `mymlog` 的前五条可评论 mid 是初值（统一取启动时刻）。之后每次 `mymlog`
+  成功且列表非空时按新前五条增删——新 mid 加入（零值＝未刷新，奇数轮优先）、不在前五的删掉、
+  其余保留原来的刷新时间，空列表／失败不动。最新微博 = 前五条里 **mid 数值最大** 的一条。
+  成员变更要连续两次 `mymlog` 一致才应用（防列表抖动）。会记 `评论池初始化` / `评论池变化待确认` /
+  `评论池更新`（added / removed）的 debug 日志。
+- 每轮 `Runner.RefreshComments(ctx)`：偶数轮刷最新，奇数轮从其余四条里挑 `lastRefresh` 最早的
+  （平手按 mid 升序）。每轮只刷一条博文，完成后（无论成败）把它的 `lastRefresh` 设为当前时间。
+  `main.go` 的 mymlog 轮询循环里计数，每两轮（约 14–20 秒）`go m.RefreshComments(ctx)` 一次。微博
+  拉取失败也照常轮转。用 goroutine 不拖慢 mymlog 节拍，上一轮还没结束就跳过这一轮。退出时不等待
+  正在跑的评论轮（可能留下几条关闭数据库后的报错日志）。
+- 每轮抓取：一级评论按 `flow=1`（时间倒序）全量翻页，对每条 `total_number > 0` 或内嵌
+  `comments` 非空的一级评论，再按 `flow=1&is_mix=1&fetch_level=1` 扫子评论——**碰到已入库的
+  评论就停**（时间倒序，后面只会更旧）。新评论按 `mid` 与这篇博文下已有的评论比较。
+- 新评论的 `Reply`：一级评论→博文，子评论→ `reply_comment` 指向的评论，找不到退回本楼一级
+  评论。配图进 `Assets`，`like_counts`、`floor_number`、`reply_count`、`reply_to_*` 进 `Extra`。
+- 只跟踪前五条。不在前五的博文不刷评论，新博文入库时也不再立即取评论，统一由轮次负责。
+- **评论推送**：只有评论 / 回复的**作者是博主本人**（`comment.UID` 等于配置的博主 UID）的新评论才推，
+  别人回复博主的评论不推。入库后 `Reply` 已被清空、只留 `ReplyID`（`BeforeCreate` / `AfterCreate`）。
+  推送前用 `Chain` 沿 `ReplyID` 逐级回查（被回复的评论 → … → 根博文 → 转发的原帖）补齐 `Reply` 链，再直接走
+  `CommentFetcher.PushDingTalk` + `PushWorkflow`（钉钉卡片与工作流 JSON 都带整条链）。
+
+博文的 `Type` 用 `model.Type*` 常量：`ToBlog` 按类型分派——点赞项先构建原帖（`TypeBlog`，
+原帖是转发则 `TypeRepost`），再包成一条 `TypeLike` 记录：作者是当前博主，`Plaintext` 是
+mymlog 的「…赞过的微博」，`MID`/`Site`/`Version` 沿用原帖，`Reply` 指向原帖且原帖 `Title` 清空。
+推送阶段不再额外包装。转发是 `repost`（`Reply` 指原帖）。
+`Visibility` 取自 `mblog.visible.type`（0 公开 / 1 私密 / 3 指定分组 / 2、4 密友，认不出的留空），
+评论继承所属博文的 `Visibility`。`mblog.RegionName` 和评论的
+`source`（IP 属地）统一挪到 `Extra["location"]`。
 
 ### 推送工作流
 
