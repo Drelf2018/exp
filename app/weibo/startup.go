@@ -52,7 +52,7 @@ func autostartEnabled() bool {
 	// 自启动关着的证据。
 	want, err := autostartCommand()
 	if err != nil {
-		slog.Warn("autostart: cannot find this program's path", "error", err)
+		slog.Warn("找不到本程序路径", "error", err)
 		return true
 	}
 	// 路径按 Windows 的规则不区分大小写地比较。
@@ -64,26 +64,26 @@ func autostartEnabled() bool {
 func setAutostart(on bool) bool {
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
 	if err != nil {
-		slog.Error("autostart: cannot open the startup key", "error", err)
+		slog.Error("无法打开启动项", "error", err)
 		return autostartEnabled()
 	}
 	defer k.Close()
 
 	if !on {
 		if err := k.DeleteValue(appID); err != nil && err != registry.ErrNotExist {
-			slog.Error("autostart: cannot remove the entry", "error", err)
+			slog.Error("无法删除启动项", "error", err)
 		}
 		return autostartEnabled()
 	}
 	command, err := autostartCommand()
 	if err != nil {
-		slog.Error("autostart: cannot find this program's path", "error", err)
+		slog.Error("找不到本程序路径", "error", err)
 		return autostartEnabled()
 	}
 	if err := k.SetStringValue(appID, command); err != nil {
-		slog.Error("autostart: cannot write the entry", "error", err)
+		slog.Error("无法写入启动项", "error", err)
 		return autostartEnabled()
 	}
-	slog.Info("autostart: entry written", "command", command)
+	slog.Info("启动项已写入", "command", command)
 	return autostartEnabled()
 }

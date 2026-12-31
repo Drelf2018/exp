@@ -26,17 +26,17 @@ const swShownormal = 1
 func shellOpen(target string) {
 	verb, err := windows.UTF16PtrFromString("open")
 	if err != nil {
-		slog.Error("shell open: cannot build the verb", "error", err)
+		slog.Error("无法生成打开动词", "error", err)
 		return
 	}
 	page, err := windows.UTF16PtrFromString(target)
 	if err != nil {
-		slog.Error("shell open: cannot build the target", "error", err)
+		slog.Error("无法生成目标路径", "error", err)
 		return
 	}
 	ret, _, _ := procShellExecuteW.Call(0,
 		uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(page)), 0, 0, swShownormal)
 	if ret <= 32 {
-		slog.Error("shell open failed", "target", target, "code", ret)
+		slog.Error("打开失败", "target", target, "code", ret)
 	}
 }

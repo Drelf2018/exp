@@ -36,11 +36,11 @@ const (
 func adoptAvatar(url string) {
 	icon, err := avatarIcon(url)
 	if err != nil {
-		slog.Error("avatar", "url", url, "error", err)
+		slog.Error("获取托盘图标失败", "url", url, "error", err)
 		return
 	}
 	systray.SetIcon(icon)
-	slog.Info("avatar: 已设为托盘图标", "url", url)
+	slog.Info("已设为托盘图标", "url", url)
 }
 
 // avatarIcon 取回头像，编成平台图标格式。

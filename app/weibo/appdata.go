@@ -132,7 +132,7 @@ func openLog() (*os.File, error) {
 func setupLogging() {
 	w, err := openLog()
 	if err != nil {
-		slog.Warn("logging to a file", "error", err)
+		slog.Warn("打开日志文件失败", "error", err)
 		return
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(w, nil)))

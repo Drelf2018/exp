@@ -123,7 +123,7 @@ func addMenuItems(ctx context.Context, opts *options, cfg *config.Options) {
 	mLogin := systray.AddMenuItem("登录", "打开有头浏览器扫码登录，并把登录态保存到本地")
 	onClick(mLogin, func() {
 		if !loginMu.TryLock() {
-			slog.Warn("login: 已经有一个登录窗口在进行中")
+			slog.Warn("已经有一个登录窗口在进行中")
 			return
 		}
 		defer loginMu.Unlock()
@@ -143,13 +143,13 @@ func addMenuItems(ctx context.Context, opts *options, cfg *config.Options) {
 			saveErr = run.StoreLogin(cfg.Database, cookies)
 		}
 		if saveErr != nil {
-			slog.Error("login: 保存登录态失败", "error", saveErr)
+			slog.Error("保存登录态失败", "error", saveErr)
 			if e := showError("登录成功，但保存登录态失败：" + saveErr.Error()); e != nil {
 				slog.Error("show", "error", e)
 			}
 			return
 		}
-		slog.Info("login: 登录态已写入数据库")
+		slog.Info("登录态已写入数据库")
 		// 正在跑时 start 是空操作；之前启动失败或还没启动，就借这次登录重试。
 		start(ctx, cfg)
 	})

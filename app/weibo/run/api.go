@@ -66,7 +66,7 @@ type ProfileInfoResponse struct {
 
 func (r ProfileInfoResponse) Unwrap() error {
 	if r.Ok != 1 {
-		return fmt.Errorf("weibo: profile info (%d)", r.Ok)
+		return fmt.Errorf("博主信息 (%d)", r.Ok)
 	}
 	return nil
 }
@@ -321,7 +321,7 @@ type MymlogResponse struct {
 
 func (r MymlogResponse) Unwrap() error {
 	if r.Ok != 1 {
-		return fmt.Errorf("weibo: mymlog %q (%d)", r.Message, r.Ok)
+		return fmt.Errorf("微博列表 %q (%d)", r.Message, r.Ok)
 	}
 	return nil
 }
@@ -365,7 +365,7 @@ type LongTextResponse struct {
 
 func (r LongTextResponse) Unwrap() error {
 	if r.Ok != 1 {
-		return fmt.Errorf("weibo: longtext (%d)", r.Ok)
+		return fmt.Errorf("长文 (%d)", r.Ok)
 	}
 	return nil
 }
@@ -586,7 +586,7 @@ type CommentsResponse struct {
 
 func (r CommentsResponse) Unwrap() error {
 	if r.Ok != 1 {
-		return fmt.Errorf("weibo: comments (%d)", r.Ok)
+		return fmt.Errorf("评论 (%d)", r.Ok)
 	}
 	return nil
 }

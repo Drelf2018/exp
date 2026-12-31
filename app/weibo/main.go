@@ -103,17 +103,17 @@ func serve(ctx context.Context, cfg *config.Options) {
 		mu.Lock()
 		running = false
 		mu.Unlock()
-		slog.Info("run: 已停止")
+		slog.Info("已停止")
 	}()
 
-	slog.Info("run: 启动")
+	slog.Info("启动")
 	m, err := run.Start(ctx, cfg)
 	if err != nil {
 		if errors.Is(err, run.ErrNoLogin) {
-			slog.Info("run: 还没有登录态，等待“登录”")
+			slog.Info("还没有登录态，等待“登录”")
 			return
 		}
-		slog.Error("run: 启动失败", "error", err)
+		slog.Error("启动失败", "error", err)
 		if e := showError("启动监控失败：" + err.Error()); e != nil {
 			slog.Error("show", "error", e)
 		}
@@ -137,7 +137,7 @@ func serve(ctx context.Context, cfg *config.Options) {
 	for {
 		select {
 		case <-ctx.Done():
-			slog.Info("run: context 已取消")
+			slog.Info("context 已取消")
 			return
 		case <-timer.C:
 			m.Run(ctx)
