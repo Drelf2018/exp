@@ -491,7 +491,6 @@ type Comment struct {
 	CreatedAt    string        `json:"created_at"`
 	Text         string        `json:"text"`
 	TextRaw      string        `json:"text_raw"`
-	LikeCounts   int           `json:"like_counts"`
 	TotalNumber  int           `json:"total_number"` // 回复数量
 	FloorNumber  int           `json:"floor_number"`
 	Source       string        `json:"source"`
@@ -539,9 +538,7 @@ func (c *Comment) ToBlog(root, reply *model.Blog) *model.Blog {
 		Plaintext:  c.TextRaw,
 		Visibility: root.Visibility,
 		Extra: map[string]any{
-			"like_counts":  c.LikeCounts,
 			"floor_number": c.FloorNumber,
-			"reply_count":  c.TotalNumber,
 			"location":     c.Source,
 		},
 		Reply:  reply,
@@ -550,16 +547,9 @@ func (c *Comment) ToBlog(root, reply *model.Blog) *model.Blog {
 	var parseErr error
 	comment.Time, parseErr = time.Parse(time.RubyDate, c.CreatedAt)
 	if parseErr != nil {
-		comment.Extra["time_parse"] = map[string]any{
+		comment.Extra["time"] = map[string]any{
 			"error":    parseErr,
 			"original": c.CreatedAt,
-		}
-	}
-	if rc := c.ReplyComment; rc != nil {
-		comment.Extra["reply_to_mid"] = rc.key()
-		if rc.User != nil {
-			comment.Extra["reply_to_uid"] = rc.User.Idstr
-			comment.Extra["reply_to_name"] = rc.User.ScreenName
 		}
 	}
 	for _, u := range c.URLStruct {

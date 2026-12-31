@@ -92,8 +92,8 @@
 - 每轮抓取：一级评论按 `flow=1`（时间倒序）全量翻页，对每条 `total_number > 0` 或内嵌
   `comments` 非空的一级评论，再按 `flow=1&is_mix=1&fetch_level=1` 扫子评论——**碰到已入库的
   评论就停**（时间倒序，后面只会更旧）。新评论按 `mid` 与这篇博文下已有的评论比较。
-- 新评论的 `Reply`：一级评论→博文，子评论→ `reply_comment` 指向的评论，找不到退回本楼一级
-  评论。配图进 `Assets`，`like_counts`、`floor_number`、`reply_count`、`reply_to_*` 进 `Extra`。
+- 新评论的 `Reply`：一级评论→博文，子评论→ `reply_comment` 指向的评论，找不到退回原微博。
+  配图进 `Assets`，`floor_number` 进 `Extra`。
 - 只跟踪前五条。不在前五的博文不刷评论，新博文入库时也不再立即取评论，统一由轮次负责。
 - **评论推送**：只有评论 / 回复的**作者是博主本人**（`comment.UID` 等于配置的博主 UID）的新评论才推，
   别人回复博主的评论不推。入库后 `Reply` 已被清空、只留 `ReplyID`（`BeforeCreate` / `AfterCreate`）。

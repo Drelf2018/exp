@@ -296,7 +296,7 @@ func (f *CommentFetcher) refreshBlogComments(ctx context.Context, root *model.Bl
 			if comment.TotalNumber <= 0 && len(comment.Comments) == 0 {
 				continue
 			}
-			n, err := f.refreshSubComments(ctx, root, comment, top, cache)
+			n, err := f.refreshSubComments(ctx, root, comment, cache)
 			added += n
 			if err != nil && firstErr == nil {
 				firstErr = err
@@ -311,7 +311,7 @@ func (f *CommentFetcher) refreshBlogComments(ctx context.Context, root *model.Bl
 }
 
 // refreshSubComments 扫描一条一级评论下的子评论：按时间倒序翻页，碰到已入库的评论就停。
-func (f *CommentFetcher) refreshSubComments(ctx context.Context, root *model.Blog, top *Comment, topBlog *model.Blog, cache map[string]*model.Blog) (int, error) {
+func (f *CommentFetcher) refreshSubComments(ctx context.Context, root *model.Blog, top *Comment, cache map[string]*model.Blog) (int, error) {
 	var fresh []*Comment
 	maxID := int64(0)
 	for {
@@ -354,7 +354,7 @@ func (f *CommentFetcher) refreshSubComments(ctx context.Context, root *model.Blo
 		if _, dup := cache[key]; dup {
 			continue
 		}
-		reply := topBlog
+		reply := root
 		if rc := sub.ReplyComment; rc != nil {
 			if target, ok := cache[rc.key()]; ok {
 				reply = target
