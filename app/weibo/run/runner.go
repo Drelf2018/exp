@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -81,6 +82,7 @@ func (r *Runner) start(ctx context.Context) (err error) {
 			break
 		}
 	}
+	r.keepArchive(&resp)
 	// 用这次 mymlog 的前五条初始化评论刷新轮转
 	r.initCommentTargets(resp.Data.List)
 	// 初始化浏览器，留给 Cookie 保活截图用
@@ -273,6 +275,22 @@ func (r *Runner) transferAssets(ctx context.Context, blog *model.Blog) {
 	}
 }
 
+// archiveStart 是要保存的微博的发布时间下限（东八区 2027-01-01 00:00）。
+var archiveStart = time.Date(2027, time.January, 1, 0, 0, 0, 0, time.FixedZone("UTC+8", 8*60*60))
+
+// keepArchive 从 resp.Data.List 中原地移除 archiveStart 之前发布的微博。
+// 时间解析失败的记录也移除并记日志，避免把不确定日期的微博写进下一年度的库。
+func (r *Runner) keepArchive(resp *MymlogResponse) {
+	resp.Data.List = slices.DeleteFunc(resp.Data.List, func(mblog Mblog) bool {
+		published, err := time.Parse(time.RubyDate, mblog.CreatedAt)
+		if err != nil {
+			r.logger.WithError(err).WithField("mid", mblog.Mid).Error("解析发布时间失败")
+			return true
+		}
+		return published.Before(archiveStart)
+	})
+}
+
 // Run 运行一次
 func (r *Runner) Run(ctx context.Context) []Mblog {
 	r.logger.Debug("获取微博")
@@ -283,6 +301,7 @@ func (r *Runner) Run(ctx context.Context) []Mblog {
 		}
 		return nil
 	}
+	r.keepArchive(&resp)
 	lastIdx := -1
 	for i := range resp.Data.List {
 		if resp.Data.List[i].IsTop != 1 {
