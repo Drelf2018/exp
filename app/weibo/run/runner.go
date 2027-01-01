@@ -140,11 +140,12 @@ func (r *Runner) launchBrowser() error {
 
 // scheduleJobs 注册两个定时任务：Cookie 落库与保活，然后启动调度器。
 func (r *Runner) scheduleJobs() error {
-	// 通过 Recover 中间件把定时任务返回的错误或者 panic 记成写进日志。
+	// 通过 Recover 中间件把定时任务的错误与 panic 记入日志
 	r.cron = cron.New(cron.WithChain(Recover(r.logger)))
 	// 至少每 30 秒把 Cookie 落库一次，避免每次 Set-Cookie 都写库
 	r.logger.Debug("定时写入 Cookie")
-	if _, err := r.cron.AddJob("@every 30s", r.jar); err != nil {
+	// Jar.RunE 只返回普通 error，包上 ErrorJob 才能带上「定时写入」这句提示
+	if _, err := r.cron.AddJob("@every 30s", ErrorJob{Name: "定时写入", Job: r.jar}); err != nil {
 		return fmt.Errorf("定时写入 Cookie 失败: %w", err)
 	}
 	// Keepalive 到点调用 r.Refresh，访问主页、刷新 Cookie、上传截图
@@ -163,21 +164,21 @@ func (r *Runner) screenshot(ctx context.Context, jar http.CookieJar) ([]byte, er
 		StorageState: storageState(jar, session.BaseURL),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("创建浏览器上下文失败: %w", err)
+		return nil, &ErrorWithMsg{"创建浏览器上下文", err}
 	}
 	defer browserContext.Close()
 	// 新建页面
 	r.logger.Debug("新建页面")
 	page, err := browserContext.NewPage()
 	if err != nil {
-		return nil, fmt.Errorf("新建页面失败: %w", err)
+		return nil, &ErrorWithMsg{"新建页面", err}
 	}
 	defer page.Close()
 	// 访问微博主页实现 Cookie 刷新
 	r.logger.Debug("访问微博主页")
 	_, err = page.Goto(session.BaseURL.String())
 	if err != nil {
-		return nil, fmt.Errorf("访问微博主页失败: %w", err)
+		return nil, &ErrorWithMsg{"访问微博主页", err}
 	}
 	// 轮询等待页面加载后获取 Cookie
 	r.logger.Debug("轮询等待页面加载")
@@ -188,12 +189,12 @@ func (r *Runner) screenshot(ctx context.Context, jar http.CookieJar) ([]byte, er
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("获取 Cookie 超时: %w", ctx.Err())
+			return nil, &ErrorWithMsg{"刷新 Cookie 超时", ctx.Err()}
 		case <-ticker.C:
 			r.logger.Debug("开始获取 Cookie")
 			pwCookies, err := browserContext.Cookies(session.BaseURL.String())
 			if err != nil {
-				return nil, fmt.Errorf("获取 Cookie 失败: %w", err)
+				return nil, &ErrorWithMsg{"获取 Cookie", err}
 			}
 			var hasToken bool
 			for _, c := range pwCookies {
@@ -212,7 +213,7 @@ func (r *Runner) screenshot(ctx context.Context, jar http.CookieJar) ([]byte, er
 			r.logger.Debug("主页截图")
 			b, err := page.Screenshot()
 			if err != nil {
-				return nil, fmt.Errorf("主页截图失败: %w", err)
+				return nil, &ErrorWithMsg{"主页截图", err}
 			}
 			return b, nil
 		}
@@ -220,8 +221,6 @@ func (r *Runner) screenshot(ctx context.Context, jar http.CookieJar) ([]byte, er
 }
 
 // Refresh 实现 cookie.Refresher：访问主页刷新 Cookie，并把截图上传到七牛。
-//
-// 错误原样交给 KeepaliveCookieJar：它会在 Run 里 panic，由 go-cron 收回。
 func (r *Runner) Refresh(ctx context.Context, jar http.CookieJar) error {
 	img, err := r.screenshot(ctx, jar)
 	if err != nil {
@@ -234,12 +233,12 @@ func (r *Runner) Refresh(ctx context.Context, jar http.CookieJar) error {
 	objectName := time.Now().Format("weibo/2006_01_02_15_04_05.jpg")
 	err = r.options.Qiniu.Upload(ctx, bytes.NewReader(img), objectName)
 	if err != nil {
-		return fmt.Errorf("截屏上传失败: %w", err)
+		return &ErrorWithMsg{"截屏上传", err}
 	}
 	r.logger.Debugf("微博刷新成功 (https://yun.nana7mi.link/%s)", objectName)
 	err = r.options.Qiniu.DeleteAfterDays(ctx, objectName, 3)
 	if err != nil {
-		return fmt.Errorf("定时删除失败: %w", err)
+		return &ErrorWithMsg{"定时删除", err}
 	}
 	return nil
 }

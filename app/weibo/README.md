@@ -59,8 +59,15 @@
 - 保活按配置项 `crontab` 触发（默认 `0 4/6 * * *`）：用库里的 Cookie 打开主页，等页面把
   `XSRF-TOKEN` 等 Cookie 写全后，把刷新后的 Cookie 写回 jar 并截图；截图上传到七牛并设置 3 天
   后删除。保活失败只记日志，不影响轮询；Cookie 过期后需要重新登录。
-- 两个定时任务都经自定义的 `Recover` 中间件执行：优先调用任务的 `RunE()`，返回错误或 panic 时
-  记入同一套日志——消息取任务名（`flush` / `keepalive_flush`），`error` 字段是底层原因。
+- 两个定时任务都经自定义的 `Recover` 中间件执行：实现了 `cron.ErrorJob` 的任务优先调用
+  `RunE()`，返回错误或 panic 时记入同一套日志。错误实现了 `Name() string` 时以它作为日志的
+  `msg`（`*ErrorWithMsg` 把提示文本作为名字），`error` 字段是底层原因；没有提示的错误和 panic
+  记作 `msg=panic`。
+  - 落库失败：`scheduleJobs` 用 `ErrorJob{Name: "定时写入", Job: r.jar}` 包了一层——`Jar.RunE`
+    只返回普通 error，包上后日志消息为 `定时写入`；
+  - 保活失败：`Refresh` 各步直接返回 `*ErrorWithMsg`，消息是具体步骤，如 `访问微博主页`、
+    `新建页面`、`主页截图`、`刷新 Cookie 超时`、`获取 Cookie`、`创建浏览器上下文`、
+    `截屏上传`、`定时删除`。
 
 ### 资源转存
 
@@ -122,12 +129,14 @@ jobs:
     name: 推送微博
     steps:
       - name: 发送博文
-        curl: '{{ env.url }} -X POST -H "Content-Type: application/json" -d {{ json env.blog | printf "%q" }}'
+        curl: '{{ env.url }} -X POST -H "Content-Type: application/json" -d {{ json env.blog | shellquote }}'
 ```
 
 - `env.blog` 是本次推送的博文（`*model.Blog`），执行时由包级 `run.Push` 放进上下文环境变量；
-- 请求体用 `json` 模板函数序列化，再过一层 `printf "%q"` 转义——curl 文本要先经 shellwords
-  分词，直接把 JSON 裸放进去会被吃掉双引号与反斜杠；
+- 请求体用 `json` 模板函数序列化，再用 `shellquote` 包成一个 shell 单词（单引号包裹，撇号
+  写成 `'\''`）——curl 文本要先经 shellwords 分词，直接裸放会被吃掉双引号与反斜杠。
+  `shellquote` 与 shellwords 的解析互为正反；不要再用 `printf "%q"`：它把 U+200B 这类
+  不可打印字符写成 `\uXXXX`，shellwords 在双引号里会把反斜杠吃掉，变成字面的 `u200b`；
 - 每次推送（包括菜单的「推送最新微博」）都会重新读取工作流文件，改完不用重启；文件被删掉时
   下次推送或启动会重新生成默认内容；
 - 步骤只接受 `200 OK`，其他状态码或任何步骤失败都会作为「推送微博失败」记日志；

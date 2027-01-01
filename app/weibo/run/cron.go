@@ -14,14 +14,16 @@ type recoverJob struct {
 	logger *logrus.Logger
 }
 
+// error 记录定时任务的错误或 panic：错误实现 Name() string 时以它作为日志消息
+// （*ErrorWithMsg 的提示文本），否则消息为 "panic"。
 func (r *recoverJob) error(ctx context.Context, rv any) {
-	var entry *logrus.Entry
-	if err, ok := rv.(error); ok {
-		entry = r.logger.WithError(err)
-	} else {
-		entry = r.logger.WithError(fmt.Errorf("%v", rv))
+	err, ok := rv.(error)
+	if !ok {
+		err = fmt.Errorf("%v", rv)
 	}
-	if namer, ok := r.inner.(interface{ Name() string }); ok {
+
+	entry := r.logger.WithError(err)
+	if namer, ok := err.(interface{ Name() string }); ok {
 		entry.Error(namer.Name())
 	} else {
 		entry.Error("panic")
@@ -58,8 +60,50 @@ func (r *recoverJob) RunWithContext(ctx context.Context) {
 	}
 }
 
+// Recover 返回一个 JobWrapper，把任务的错误或 panic 交给 logger 记录，
 func Recover(logger *logrus.Logger) cron.JobWrapper {
 	return func(j cron.Job) cron.Job {
 		return &recoverJob{inner: j, logger: logger}
+	}
+}
+
+// ErrorWithMsg 把提示文本附加到错误上。
+type ErrorWithMsg struct {
+	Msg string
+	Err error
+}
+
+func (e *ErrorWithMsg) Name() string {
+	return e.Msg
+}
+
+func (e *ErrorWithMsg) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return ""
+}
+
+func (e *ErrorWithMsg) Unwrap() error {
+	return e.Err
+}
+
+// ErrorJob 给一个 cron.ErrorJob 包上提示文本。
+type ErrorJob struct {
+	Name string
+	Job  cron.ErrorJob
+}
+
+func (j ErrorJob) RunE() error {
+	err := j.Job.RunE()
+	if err != nil {
+		return &ErrorWithMsg{Msg: j.Name, Err: err}
+	}
+	return nil
+}
+
+func (j ErrorJob) Run() {
+	if err := j.RunE(); err != nil {
+		panic(err)
 	}
 }
